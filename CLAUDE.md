@@ -9,8 +9,9 @@ An end-to-end insurance claims processing and fraud detection prototype. Built w
 - **Framework**: Next.js 15, App Router, TypeScript, Tailwind CSS
 - **Database**: PostgreSQL via Prisma 7 (ORM). Prisma 7 no longer accepts `url` in `schema.prisma` — the DB URL is configured in `prisma.config.ts` via `datasource.url`.
 - **Queue**: BullMQ + Redis (worker starts automatically in `src/lib/worker-init.ts`, called from `layout.tsx`)
-- **File storage**: MinIO (S3-compatible). Bucket: `claims`. Files served at `http://localhost:9000/claims/<key>`
+- **File storage**: MinIO (S3-compatible). Bucket: `claims`. Files served through the Next.js proxy at `/api/documents/[id]` (browser cannot reach internal Docker hostname `minio:9000` directly)
 - **AI**: Pluggable — see LLM Provider System below
+- **PDF text extraction**: `pdf-parse` v2 (class API: `new PDFParse({ data: buffer }).getText()`). Listed in `serverExternalPackages` in `next.config.ts` to avoid bundling.
 - **Network graph**: `@xyflow/react` (React Flow v12)
 - **Charts**: `recharts`
 
@@ -19,28 +20,29 @@ An end-to-end insurance claims processing and fraud detection prototype. Built w
 # Infrastructure (Docker required):
 docker compose up postgres redis minio -d
 
-# OR via brew:
-brew install postgresql redis minio/minio/minio && brew services start postgresql redis
-
 # Migrations:
 npx prisma migrate dev
+
+# Seed demo data (uploads test PDFs to MinIO, creates claims):
+npm run seed
 
 # Dev server:
 npm run dev
 ```
 
 `docker compose up` starts everything including the Next.js app (port 3000).
+⚠ Use `docker compose down` (NOT `down -v`) for normal stops — `-v` wipes named volumes and deletes all data.
 
 ## LLM Provider System
 All AI calls go through `src/lib/llm/index.ts` — the rest of the app never imports from provider files directly.
 
 ```
 src/lib/llm/
-  index.ts          ← public API: extractClaimData(), scoreFraud(), estimatePayout()
+  index.ts          ← public API: extractClaimData(), scoreFraud(), estimatePayout(), assessPolicyClaim()
   config.ts         ← reads LLMConfig from DB (singleton row), PROVIDER_DEFAULTS map
-  types.ts          ← ClaimExtractionResult, FraudScoreResult, PayoutResult
-  anthropic.ts      ← Claude implementation (uses @anthropic-ai/sdk)
-  openai-compat.ts  ← Ollama / LM Studio / MLX / Custom (uses openai SDK, custom baseURL)
+  types.ts          ← ClaimExtractionResult, FraudScoreResult, PayoutResult, PolicyAssessmentResult
+  anthropic.ts      ← Claude implementation (uses @anthropic-ai/sdk); native PDF document support
+  openai-compat.ts  ← Ollama / LM Studio / MLX / Custom (uses openai SDK, custom baseURL); text-only models use pdf-parse for extraction
 ```
 
 Provider config is stored in the `LLMConfig` table (single row, id = "singleton"). Editable at `/settings`. The `apiKey` field is never returned to the client — the API returns `"***set***"` if a key is saved.
@@ -48,19 +50,35 @@ Provider config is stored in the `LLMConfig` table (single row, id = "singleton"
 **Providers and their default URLs:**
 | Provider | Base URL | Notes |
 |---|---|---|
-| CLAUDE | — | Anthropic SDK, no URL needed |
-| OLLAMA | http://localhost:11434/v1 | OpenAI-compat |
-| LM_STUDIO | http://localhost:1234/v1 | OpenAI-compat |
-| MLX | http://localhost:8080/v1 | OpenAI-compat, Apple Silicon, run with `mlx_lm.server` |
+| CLAUDE | — | Anthropic SDK, native PDF support |
+| OLLAMA | http://localhost:11434/v1 | OpenAI-compat; text-only, uses pdf-parse |
+| LM_STUDIO | http://localhost:1234/v1 | OpenAI-compat; text-only, uses pdf-parse |
+| MLX | http://localhost:8080/v1 | OpenAI-compat, Apple Silicon, run with `mlx_lm.server`; text-only |
 | CUSTOM | configurable | Any OpenAI-compat endpoint |
 
-## Claim Analysis Pipeline
-Triggered when a claim is created with a document, or via `POST /api/claims/[id]/analyze`.
+**Local model note**: MLX/Ollama/LM Studio are text-only — they cannot accept image_url content. For PDFs, the worker extracts text with `pdf-parse` and sends it as a text prompt. For image uploads (JPEG/PNG) the standard pipeline falls back gracefully.
 
+## Claim Submission Modes
+
+### Mode 1 — Claim Form (Document Upload)
+User uploads a completed claim form (PDF or image). AI extracts all structured data automatically — claimant name, email, phone, claim type, incident date, amount. No manual fields required.
+
+**Placeholder claimant pattern**: On submission, a placeholder claimant (`pending-<uuid>@placeholder.internal`) is created immediately. The worker extracts the real email from the PDF and either updates the placeholder or re-links the claim to an existing claimant (enabling repeat-claimant fraud detection).
+
+### Mode 2 — Policy + Description (AI-Assisted Review)
+User uploads their insurance policy PDF and describes the incident in a text field. The AI reads the policy, checks for mandatory evidence requirements, and either:
+- Asks for a specific missing document (`AWAITING_INFO` status) — up to 1 question before forcing a final decision
+- Issues a full fraud assessment once sufficient evidence is provided
+
+**Critical prompt rule**: The AI must ask for required documents (QUESTION) rather than flagging for missing evidence. The prompt explicitly forbids issuing an ASSESSMENT when mandatory documents are absent.
+
+## Claim Analysis Pipeline
+
+### Standard pipeline (Mode 1)
 ```
 1. Fetch document from MinIO → base64
-2. AI: extractClaimData() — OCR + structured JSON extraction
-3. Update claim with extracted fields
+2. AI: extractClaimData() — OCR + structured JSON extraction (incl. claimantEmail, claimantPhone)
+3. Update claim + merge/reassign claimant by extracted email
 4. runRuleEngine() — 4 rules (repeat claimant, amount outlier, duplicate date, new claimant high amount)
 5. Write FraudFlag rows
 6. AI: scoreFraud() — reasoning over rule flags → score 0-100 + recommendation
@@ -69,26 +87,45 @@ Triggered when a claim is created with a document, or via `POST /api/claims/[id]
 9. buildFraudEdges() — links related claims for the network graph
 ```
 
+### Policy pipeline (Mode 2)
+```
+1. Fetch policy document from MinIO
+2. Load full ClaimMessage conversation history
+3. Extract text from any evidence files attached in USER messages (pdf-parse)
+4. AI: assessPolicyClaim() → PolicyAssessmentResult (QUESTION | ASSESSMENT)
+5a. If QUESTION: save ASSISTANT message, set AWAITING_INFO, return — wait for user reply
+5b. If ASSESSMENT (or turn >= 2): update claim fields + claimant, run rule engine, save final status, build fraud edges
+```
+
 Worker: `src/lib/queue.ts`. Started in: `src/lib/worker-init.ts`.
+
+Reply endpoint (`POST /api/claims/[id]/reply`): saves user message + optional file, resets status to PENDING, re-queues for analysis.
 
 ## Key Files
 | File | Purpose |
 |---|---|
-| `prisma/schema.prisma` | Data models: Claimant, Claim, ClaimDocument, FraudFlag, FraudEdge, LLMConfig |
+| `prisma/schema.prisma` | Data models — see Data Model section below |
 | `prisma.config.ts` | Prisma 7 config — DB URL goes here, not in schema |
+| `prisma/seed.ts` | Idempotent seed — uploads test PDFs to MinIO, creates claims |
 | `src/lib/fraud-engine.ts` | Rule-based fraud flags + graph edge builder |
-| `src/lib/minio.ts` | File upload helper, auto-creates bucket |
+| `src/lib/minio.ts` | File upload + download helpers, auto-creates bucket |
+| `src/lib/queue.ts` | BullMQ worker — both standard and policy pipelines |
 | `src/components/FraudGraph.tsx` | React Flow graph, fetches `/api/fraud/network` |
 | `src/components/Nav.tsx` | Top nav — Dashboard, Claims, Fraud, Settings |
 | `src/app/settings/page.tsx` | LLM provider switcher UI with Test Connection |
+| `src/app/claims/new/page.tsx` | Two-mode claim submission form |
+| `src/app/claims/[id]/page.tsx` | Claim detail — conversation thread, fraud assessment, override/delete UI |
 
 ## API Routes
 ```
 POST   /api/claims                    create claim + enqueue analysis job
 GET    /api/claims?status=&type=      list claims
-GET    /api/claims/[id]               claim detail with edges, flags, documents
-PATCH  /api/claims/[id]               update status (adjuster decision)
+GET    /api/claims/[id]               claim detail with edges, flags, documents, messages
+PATCH  /api/claims/[id]               update status (adjuster decision or override)
+DELETE /api/claims/[id]               delete claim + all related records (transaction)
 POST   /api/claims/[id]/analyze       re-trigger analysis (clears old flags/edges first)
+POST   /api/claims/[id]/reply         save user reply + optional file, re-queue for analysis
+GET    /api/documents/[id]            MinIO proxy — serves files inline (Content-Disposition: inline)
 GET    /api/fraud/network             nodes + edges for React Flow graph
 GET    /api/fraud/queue               flagged/analyzing claims ordered by risk
 GET    /api/settings                  current LLM config (apiKey masked)
@@ -101,8 +138,20 @@ POST   /api/settings/test-connection  ping provider and return available models
 Claimant → Claim (many) → ClaimDocument (many)
                         → FraudFlag (many)
                         → FraudEdge (source or target)
+                        → ClaimMessage (many, onDelete: Cascade)
 LLMConfig (singleton row, id = "singleton")
 ```
+
+**Claim statuses**: `PENDING` → `ANALYZING` → `APPROVED | FLAGGED | REJECTED | AWAITING_INFO`
+**ClaimMessage roles**: `USER | ASSISTANT`
+**`isPolicyClaim: Boolean`** — distinguishes Mode 1 vs Mode 2 claims
+
+## Claim Detail Page Features
+- Conversation thread (policy claims only) — USER messages in gray, ASSISTANT in purple; "Thinking…" spinner while ANALYZING
+- Reply form shown only when `AWAITING_INFO`
+- PDFs rendered inline via `<iframe src="/api/documents/[id]">` (700px); images via `<img>`
+- **Status override** (terminal statuses only): small `override AI decision` link → friction modal requiring: new status selection + 40-char minimum justification + adjuster confirmation checkbox
+- **Delete claim**: small `Delete this claim` link → inline red confirmation bar → `DELETE /api/claims/[id]`
 
 ## Conventions
 - Server components fetch directly from Prisma. Client components use `fetch()` to API routes.
@@ -110,6 +159,7 @@ LLMConfig (singleton row, id = "singleton")
 - Claim detail page polls every 3s while status is PENDING or ANALYZING.
 - `src/lib/utils.ts` has shared helpers: `formatCurrency`, `fraudScoreBg`, `statusColor`.
 - Fraud score color thresholds: < 30 green, 30–60 yellow, > 60 red.
+- `statusColor` map includes `AWAITING_INFO: "bg-purple-100 text-purple-700"`.
 
 ## Environment Variables
 ```
@@ -126,10 +176,15 @@ ANTHROPIC_API_KEY  (optional — can also be set via Settings UI)
 ## Docker
 `docker-compose.yml` runs: app (port 3000), postgres (5432), redis (6379), minio (9000 + 9001 console).
 MinIO console: http://localhost:9001 — login: minioadmin / minioadmin.
+`test-documents/` is mounted as a volume so the seed script can read PDFs inside the container.
 
 ## Test Documents
-Pre-generated PDFs in `test-documents/`. Regenerate with `npm run generate:test-docs` (script: `scripts/generate-test-docs.js`, uses `pdfkit`).
+Pre-generated PDFs in `test-documents/`. Regenerate scripts:
+- `npm run generate:test-docs` — claim form PDFs (scripts/generate-test-docs.js)
+- `node scripts/generate-test-policies.js` — policy PDFs
+- `node scripts/generate-test-evidence.js` — evidence PDFs
 
+### Claim Form PDFs (Mode 1)
 | File | Scenario | Expected Outcome |
 |---|---|---|
 | `01_auto_claim_thornton.pdf` | Rear-end collision, $4,340, full docs | Low fraud score → APPROVED |
@@ -140,4 +195,34 @@ Pre-generated PDFs in `test-documents/`. Regenerate with `npm run generate:test-
 | `06_fraud_property_slate_claim2.pdf` | Burglary 12 days after auto claim, same new claimant, $24,650 | High fraud score, repeat-claimant flag → REJECTED |
 | `07_life_claim_kimura.pdf` | Death benefit, $500,000, full documentation | Low fraud score, high amount → adjuster review |
 
-**Fraud test flow**: Submit `05` first, then `06` using the same email (`k.slate99@fastmail.example`). The rule engine will fire the repeat-claimant flag on `06`, and a FraudEdge will connect both claims in the network graph.
+**Fraud test flow**: Submit `05` first, then `06` (same email `k.slate99@fastmail.example`). Rule engine fires repeat-claimant flag on `06`; FraudEdge connects both in the network graph.
+
+### Policy PDFs (Mode 2)
+| File | Policy Holder | Required Evidence |
+|---|---|---|
+| `policy_01_auto_hartwell.pdf` | James R. Hartwell | Police report within 24h (hit-and-run) + 3 repair estimates if >$2k |
+| `policy_02_health_reyes.pdf` | Sofia M. Reyes | Itemized hospital bill + physician discharge summary; prior-auth for elective surgery >$5k |
+| `policy_03_property_chan.pdf` | James K. Chan | Police report within 48h + proof of purchase for items >$500 + serial numbers |
+| `policy_04_travel_okonkwo.pdf` | Amara N. Okonkwo | Official airline written cancellation confirmation + receipts for extra expenses |
+| `policy_05_life_nakamura.pdf` | Yuki Nakamura | Certified death certificate + claimant statement + physician statement |
+
+### Evidence PDFs (to attach as replies in Mode 2)
+| File | Matches Policy | Document Type |
+|---|---|---|
+| `evidence_01a_police_report.pdf` | Auto — Hartwell | Riverside County Sheriff report RSO-2025-044871 |
+| `evidence_01b_repair_estimate.pdf` | Auto — Hartwell | Valley Auto Body itemized estimate — $2,135.50 |
+| `evidence_02a_hospital_bill.pdf` | Health — Reyes | St. Augustine Medical Center itemized bill — $17,565.00 |
+| `evidence_02b_discharge_summary.pdf` | Health — Reyes | Dr. Marcus Webb signed discharge summary |
+| `evidence_03a_police_report.pdf` | Property — Chan | SFPD burglary report SFPD-2025-BR-19482, within 48h, serial numbers listed |
+| `evidence_03b_purchase_receipts.pdf` | Property — Chan | Apple/Adorama/B&H receipts for MacBook + Sony camera — $4,946.00 |
+| `evidence_04a_airline_confirmation.pdf` | Travel — Okonkwo | Transatlantic Airways official cancellation letter, storm advisory |
+| `evidence_04b_expense_receipts.pdf` | Travel — Okonkwo | Hotel + meals + transport during 48h delay — $178.85 |
+| `evidence_05a_death_certificate.pdf` | Life — Nakamura | Santa Clara County certified death certificate — Kenji Nakamura, March 15 2025 |
+| `evidence_05b_claimant_statement.pdf` | Life — Nakamura | Completed claimant statement — Yuki Nakamura, primary beneficiary |
+| `evidence_05c_physician_statement.pdf` | Life — Nakamura | Dr. Patricia Chen attending physician statement |
+
+**Policy claim test flow (Mode 2)**:
+1. New Claim → Policy + Description → upload policy PDF + write description → Submit
+2. AI reads policy, identifies missing mandatory documents → status becomes `AWAITING_INFO`
+3. Reply to the AI's question, attach the matching evidence PDF → Send Reply
+4. AI re-analyzes with the evidence → final APPROVED/FLAGGED/REJECTED
