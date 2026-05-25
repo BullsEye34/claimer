@@ -1,0 +1,33 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { ClaimStatus } from "@prisma/client";
+
+export async function GET(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const claim = await prisma.claim.findUnique({
+    where: { id },
+    include: {
+      claimant: true,
+      documents: true,
+      fraudFlags: true,
+      sourceEdges: { include: { targetClaim: { include: { claimant: true } } } },
+      targetEdges: { include: { sourceClaim: { include: { claimant: true } } } },
+    },
+  });
+
+  if (!claim) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  return NextResponse.json(claim);
+}
+
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const body = await req.json();
+  const { status } = body as { status: ClaimStatus };
+
+  const claim = await prisma.claim.update({
+    where: { id },
+    data: { status },
+  });
+
+  return NextResponse.json(claim);
+}

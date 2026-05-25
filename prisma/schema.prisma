@@ -1,0 +1,106 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Claimant {
+  id        String   @id @default(cuid())
+  name      String
+  email     String   @unique
+  phone     String?
+  createdAt DateTime @default(now())
+  claims    Claim[]
+}
+
+model Claim {
+  id              String          @id @default(cuid())
+  claimantId      String
+  claimant        Claimant        @relation(fields: [claimantId], references: [id])
+  type            ClaimType
+  status          ClaimStatus     @default(PENDING)
+  fraudScore      Float?
+  fraudReasoning  String?
+  payoutEstimate  Float?
+  extractedData   Json?
+  rawDescription  String?
+  incidentDate    DateTime?
+  amountRequested Float?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  documents       ClaimDocument[]
+  fraudFlags      FraudFlag[]
+  sourceEdges     FraudEdge[]     @relation("SourceClaim")
+  targetEdges     FraudEdge[]     @relation("TargetClaim")
+}
+
+model ClaimDocument {
+  id        String   @id @default(cuid())
+  claimId   String
+  claim     Claim    @relation(fields: [claimId], references: [id])
+  fileName  String
+  fileUrl   String
+  fileType  String
+  createdAt DateTime @default(now())
+}
+
+model FraudFlag {
+  id        String       @id @default(cuid())
+  claimId   String
+  claim     Claim        @relation(fields: [claimId], references: [id])
+  reason    String
+  severity  FlagSeverity
+  createdAt DateTime     @default(now())
+}
+
+model FraudEdge {
+  id            String   @id @default(cuid())
+  sourceClaimId String
+  targetClaimId String
+  sourceClaim   Claim    @relation("SourceClaim", fields: [sourceClaimId], references: [id])
+  targetClaim   Claim    @relation("TargetClaim", fields: [targetClaimId], references: [id])
+  reason        String
+  weight        Float    @default(1.0)
+  createdAt     DateTime @default(now())
+}
+
+model LLMConfig {
+  id        String   @id @default("singleton")
+  provider  Provider @default(CLAUDE)
+  baseUrl   String?
+  model     String   @default("claude-sonnet-4-6")
+  apiKey    String?
+  updatedAt DateTime @updatedAt
+}
+
+enum ClaimType {
+  AUTO
+  HEALTH
+  PROPERTY
+  LIFE
+  TRAVEL
+}
+
+enum ClaimStatus {
+  PENDING
+  ANALYZING
+  APPROVED
+  FLAGGED
+  REJECTED
+}
+
+enum FlagSeverity {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum Provider {
+  CLAUDE
+  OLLAMA
+  LM_STUDIO
+  MLX
+  CUSTOM
+}

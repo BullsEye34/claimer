@@ -1,36 +1,56 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# InsurTech POC — Claims Processing & Fraud Detection
 
-## Getting Started
+AI-powered insurance claims pipeline with fraud detection, built on Next.js 15.
 
-First, run the development server:
+## Quick Start
+
+### Option A — Docker (everything in one command)
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+docker compose up
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+App: http://localhost:3000  
+MinIO Console: http://localhost:9001 (minioadmin / minioadmin)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Option B — Local dev (separate terminals)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+**Terminal 1 — Infrastructure only:**
+```bash
+docker compose up postgres redis minio
+```
 
-## Learn More
+**Terminal 2 — Next.js:**
+```bash
+npm install
+npx prisma migrate dev
+npm run dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+## LLM Providers
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Configure in **Settings** (http://localhost:3000/settings):
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+| Provider | How to run |
+|---|---|
+| Claude | Set your Anthropic API key in Settings |
+| Ollama | `brew install ollama && ollama pull llama3.2-vision && ollama serve` |
+| LM Studio | Download from lmstudio.ai → Local Server → Start |
+| MLX (Apple Silicon) | `pip install mlx-lm && mlx_lm.server --model mlx-community/Qwen2-VL-7B-Instruct-4bit` |
 
-## Deploy on Vercel
+## Architecture
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```
+Upload → MinIO → BullMQ Job → Claude/Ollama/MLX
+  → OCR extraction → Rule engine → AI fraud score → Payout estimate
+  → Status update → Fraud graph edges
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Pages
+
+- `/` — Dashboard with KPIs
+- `/claims` — Claims list with filters
+- `/claims/new` — Submit a new claim with document upload
+- `/claims/[id]` — Claim detail with fraud score, flags, adjuster controls
+- `/fraud` — Fraud network graph + high-risk queue
+- `/settings` — LLM provider configuration

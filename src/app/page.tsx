@@ -1,65 +1,122 @@
-import Image from "next/image";
+import { prisma } from "@/lib/prisma";
+import { formatCurrency, fraudScoreBg, statusColor } from "@/lib/utils";
+import Link from "next/link";
 
-export default function Home() {
+async function getStats() {
+  const [total, approved, flagged, rejected, analyzing, pending, avgFraud, totalPayout] =
+    await Promise.all([
+      prisma.claim.count(),
+      prisma.claim.count({ where: { status: "APPROVED" } }),
+      prisma.claim.count({ where: { status: "FLAGGED" } }),
+      prisma.claim.count({ where: { status: "REJECTED" } }),
+      prisma.claim.count({ where: { status: "ANALYZING" } }),
+      prisma.claim.count({ where: { status: "PENDING" } }),
+      prisma.claim.aggregate({ _avg: { fraudScore: true } }),
+      prisma.claim.aggregate({ _sum: { payoutEstimate: true } }),
+    ]);
+
+  return { total, approved, flagged, rejected, analyzing, pending, avgFraud, totalPayout };
+}
+
+async function getRecentClaims() {
+  return prisma.claim.findMany({
+    take: 5,
+    orderBy: { createdAt: "desc" },
+    include: { claimant: true },
+  });
+}
+
+export default async function DashboardPage() {
+  const [stats, recent] = await Promise.all([getStats(), getRecentClaims()]);
+
+  const kpis = [
+    { label: "Total Claims", value: stats.total, sub: `${stats.pending} pending` },
+    { label: "Approved", value: stats.approved, sub: "auto or manual" },
+    { label: "Flagged / Analyzing", value: stats.flagged + stats.analyzing, sub: "needs review" },
+    { label: "Rejected", value: stats.rejected, sub: "high-risk claims" },
+    {
+      label: "Avg Fraud Score",
+      value: stats.avgFraud._avg.fraudScore?.toFixed(1) ?? "—",
+      sub: "0 = clean, 100 = high risk",
+    },
+    {
+      label: "Total Payout Exposure",
+      value: formatCurrency(stats.totalPayout._sum.payoutEstimate ?? 0),
+      sub: "approved claims",
+    },
+  ];
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="space-y-8">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-900">Dashboard</h1>
+          <p className="text-sm text-gray-500 mt-1">AI-powered claims processing & fraud detection</p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+        <Link
+          href="/claims/new"
+          className="bg-gray-900 text-white text-sm px-4 py-2 rounded-lg hover:bg-gray-700 transition-colors"
+        >
+          New Claim
+        </Link>
+      </div>
+
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        {kpis.map((kpi) => (
+          <div key={kpi.label} className="bg-white rounded-xl border border-gray-200 p-5">
+            <p className="text-xs text-gray-500 uppercase tracking-wide">{kpi.label}</p>
+            <p className="text-2xl font-semibold text-gray-900 mt-1">{kpi.value}</p>
+            <p className="text-xs text-gray-400 mt-0.5">{kpi.sub}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="bg-white rounded-xl border border-gray-200">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+          <h2 className="font-medium text-gray-900">Recent Claims</h2>
+          <Link href="/claims" className="text-sm text-gray-500 hover:text-gray-900">
+            View all
+          </Link>
         </div>
-      </main>
+        <div className="divide-y divide-gray-50">
+          {recent.length === 0 && (
+            <p className="px-6 py-8 text-sm text-gray-400 text-center">
+              No claims yet.{" "}
+              <Link href="/claims/new" className="underline">
+                Submit one
+              </Link>
+            </p>
+          )}
+          {recent.map((claim) => (
+            <Link
+              key={claim.id}
+              href={`/claims/${claim.id}`}
+              className="flex items-center justify-between px-6 py-3.5 hover:bg-gray-50 transition-colors"
+            >
+              <div>
+                <p className="text-sm font-medium text-gray-900">{claim.claimant.name}</p>
+                <p className="text-xs text-gray-400">
+                  {claim.type} · {new Date(claim.createdAt).toLocaleDateString()}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                {claim.fraudScore !== null && (
+                  <span
+                    className={`text-xs px-2 py-0.5 rounded-full font-medium ${fraudScoreBg(claim.fraudScore)}`}
+                  >
+                    Risk {claim.fraudScore.toFixed(0)}
+                  </span>
+                )}
+                <span
+                  className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor(claim.status)}`}
+                >
+                  {claim.status}
+                </span>
+              </div>
+            </Link>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
