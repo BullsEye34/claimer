@@ -1,6 +1,6 @@
 import { prisma } from "./prisma";
 
-export type AuditActor = "AI" | "ADJUSTER" | "SYSTEM";
+export type AuditActor = string; // "AI" | "SYSTEM" | or a human user's name
 
 export async function writeAudit({
   claimId,

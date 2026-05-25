@@ -3,6 +3,7 @@
 import { use, useEffect, useRef, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { formatCurrency, fraudScoreBg, statusColor } from "@/lib/utils";
+import { useUser } from "@/components/UserContext";
 import Link from "next/link";
 
 const TERMINAL_STATUSES = ["APPROVED", "FLAGGED", "REJECTED"];
@@ -187,6 +188,13 @@ const severityColor: Record<string, string> = {
 export default function ClaimDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
+  const authUser = useUser();
+
+  // Permission flags derived from role
+  const isCustomer  = authUser?.role === "CUSTOMER";
+  const canOverrideAI = authUser?.role === "MANAGER" || authUser?.role === "ADMIN";
+  const canDeleteClaim = authUser?.role === "MANAGER" || authUser?.role === "ADMIN";
+
   const [claim, setClaim] = useState<Claim | null>(null);
   const [loading, setLoading] = useState(true);
   const [reanalyzing, setReanalyzing] = useState(false);
@@ -375,7 +383,7 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             <span className={`text-xs px-2.5 py-1 rounded-full font-medium ${statusColor(claim.status)}`}>
               {statusLabel}
             </span>
-            {TERMINAL_STATUSES.includes(claim.status) && (
+            {canOverrideAI && TERMINAL_STATUSES.includes(claim.status) && (
               <button
                 onClick={() => setShowOverride(true)}
                 className="text-[10px] text-gray-400 hover:text-gray-600 underline underline-offset-2 transition-colors"
@@ -384,7 +392,7 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
               </button>
             )}
           </div>
-          {claim.status !== "AWAITING_INFO" && (
+          {!isCustomer && claim.status !== "AWAITING_INFO" && (
             <button
               onClick={reanalyze}
               disabled={reanalyzing || claim.status === "ANALYZING"}
@@ -478,68 +486,94 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
-      {/* Fraud Assessment — shown whenever analysis ran or claim is in a terminal state */}
-      {(claim.fraudScore !== null || claim.fraudFlags.length > 0 || claim.status === "FLAGGED" || claim.status === "REJECTED") && (
-        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-medium text-gray-900">Fraud Assessment</h2>
-            {claim.fraudScore !== null && (
-              <span className={`text-sm font-bold px-3 py-1 rounded-full ${fraudScoreBg(claim.fraudScore)}`}>
-                Score: {claim.fraudScore.toFixed(0)} / 100
-              </span>
+      {/* Fraud Assessment — full view for staff; simplified status card for customers */}
+      {isCustomer ? (
+        // Customers: show a simple decision card without internal risk scores
+        (claim.status === "APPROVED" || claim.status === "FLAGGED" || claim.status === "REJECTED") && (
+          <div className="bg-white rounded-xl border border-gray-200 p-5">
+            <h2 className="font-medium text-gray-900 mb-2">Claim Decision</h2>
+            {claim.status === "APPROVED" && (
+              <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-4 py-3">
+                Your claim has been <strong>approved</strong>.
+                {claim.payoutEstimate ? ` Estimated payout: ${formatCurrency(claim.payoutEstimate)}.` : ""}
+              </p>
+            )}
+            {claim.status === "FLAGGED" && (
+              <p className="text-sm text-yellow-800 bg-yellow-50 border border-yellow-200 rounded-lg px-4 py-3">
+                Your claim is <strong>under review</strong>. Our team may reach out for additional information.
+              </p>
+            )}
+            {claim.status === "REJECTED" && (
+              <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
+                Your claim has been <strong>rejected</strong>. If you believe this is incorrect, you can provide additional information below.
+              </p>
             )}
           </div>
-
-          {claim.fraudScore !== null && (
-            <div>
-              <div className="w-full bg-gray-100 rounded-full h-2">
-                <div
-                  className={`h-2 rounded-full transition-all ${
-                    claim.fraudScore < 30 ? "bg-green-500" : claim.fraudScore < 60 ? "bg-yellow-500" : "bg-red-500"
-                  }`}
-                  style={{ width: `${claim.fraudScore}%` }}
-                />
-              </div>
-              <div className="flex justify-between text-xs text-gray-400 mt-1">
-                <span>Low risk</span>
-                <span>High risk</span>
-              </div>
-            </div>
-          )}
-
-          {claim.fraudReasoning && !claim.fraudReasoning.startsWith("Analysis failed:") && (
-            <p className="text-sm text-gray-600 leading-relaxed">{claim.fraudReasoning}</p>
-          )}
-
-          {claim.fraudFlags.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Rule Flags Triggered</p>
-              {claim.fraudFlags.map((flag) => (
-                <div
-                  key={flag.id}
-                  className={`text-xs px-3 py-2.5 rounded-lg border flex items-start gap-2 ${severityColor[flag.severity]}`}
-                >
-                  <span className="font-semibold shrink-0">{flag.severity}</span>
-                  <span>{flag.reason}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {claim.fraudScore === null && claim.fraudFlags.length === 0 && (
-            <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-sm text-amber-800 space-y-1">
-              <p className="font-medium">Analysis did not complete</p>
-              {claim.fraudReasoning?.startsWith("Analysis failed:") ? (
-                <p className="text-amber-700 font-mono text-xs break-all">{claim.fraudReasoning}</p>
-              ) : (
-                <p className="text-amber-700">
-                  The AI pipeline failed — usually because no LLM provider is configured or the API key is missing.
-                  Go to <Link href="/settings" className="underline font-medium">Settings</Link> to configure a provider, then click Re-analyze.
-                </p>
+        )
+      ) : (
+        // Staff: full fraud assessment with score + flags + reasoning
+        (claim.fraudScore !== null || claim.fraudFlags.length > 0 || claim.status === "FLAGGED" || claim.status === "REJECTED") && (
+          <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-medium text-gray-900">Fraud Assessment</h2>
+              {claim.fraudScore !== null && (
+                <span className={`text-sm font-bold px-3 py-1 rounded-full ${fraudScoreBg(claim.fraudScore)}`}>
+                  Score: {claim.fraudScore.toFixed(0)} / 100
+                </span>
               )}
             </div>
-          )}
-        </div>
+
+            {claim.fraudScore !== null && (
+              <div>
+                <div className="w-full bg-gray-100 rounded-full h-2">
+                  <div
+                    className={`h-2 rounded-full transition-all ${
+                      claim.fraudScore < 30 ? "bg-green-500" : claim.fraudScore < 60 ? "bg-yellow-500" : "bg-red-500"
+                    }`}
+                    style={{ width: `${claim.fraudScore}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-xs text-gray-400 mt-1">
+                  <span>Low risk</span>
+                  <span>High risk</span>
+                </div>
+              </div>
+            )}
+
+            {claim.fraudReasoning && !claim.fraudReasoning.startsWith("Analysis failed:") && (
+              <p className="text-sm text-gray-600 leading-relaxed">{claim.fraudReasoning}</p>
+            )}
+
+            {claim.fraudFlags.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Rule Flags Triggered</p>
+                {claim.fraudFlags.map((flag) => (
+                  <div
+                    key={flag.id}
+                    className={`text-xs px-3 py-2.5 rounded-lg border flex items-start gap-2 ${severityColor[flag.severity]}`}
+                  >
+                    <span className="font-semibold shrink-0">{flag.severity}</span>
+                    <span>{flag.reason}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {claim.fraudScore === null && claim.fraudFlags.length === 0 && (
+              <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-sm text-amber-800 space-y-1">
+                <p className="font-medium">Analysis did not complete</p>
+                {claim.fraudReasoning?.startsWith("Analysis failed:") ? (
+                  <p className="text-amber-700 font-mono text-xs break-all">{claim.fraudReasoning}</p>
+                ) : (
+                  <p className="text-amber-700">
+                    The AI pipeline failed — usually because no LLM provider is configured or the API key is missing.
+                    Go to <Link href="/settings" className="underline font-medium">Settings</Link> to configure a provider, then click Re-analyze.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )
       )}
 
       {/* Claim Details */}
@@ -638,8 +672,8 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
-      {/* Adjuster Actions */}
-      {(claim.status === "FLAGGED" || claim.status === "ANALYZING") && (
+      {/* Adjuster Actions — hidden from customers */}
+      {!isCustomer && (claim.status === "FLAGGED" || claim.status === "ANALYZING") && (
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <h2 className="font-medium text-gray-900 mb-3">Adjuster Decision</h2>
           <div className="flex gap-3">
@@ -661,8 +695,8 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
-      {/* AI Co-pilot */}
-      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+      {/* AI Co-pilot — staff only */}
+      {!isCustomer && <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
         <button
           onClick={() => {
             const opening = !copilotOpen;
@@ -757,10 +791,10 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             </form>
           </div>
         )}
-      </div>
+      </div>}
 
-      {/* Audit Log */}
-      {claim.auditLogs.length > 0 && (
+      {/* Audit Log — hidden from customers */}
+      {!isCustomer && claim.auditLogs.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
           <h2 className="font-medium text-gray-900">Audit Trail</h2>
           <div className="relative">
@@ -770,15 +804,15 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
                 <div key={log.id} className="relative">
                   <div className={`absolute -left-5 top-1 w-2.5 h-2.5 rounded-full border-2 border-white ${
                     log.actor === "AI" ? "bg-purple-400"
-                    : log.actor === "ADJUSTER" ? "bg-blue-400"
-                    : "bg-gray-300"
+                    : log.actor === "SYSTEM" ? "bg-gray-300"
+                    : "bg-blue-400"
                   }`} />
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wide ${
                         log.actor === "AI" ? "bg-purple-100 text-purple-700"
-                        : log.actor === "ADJUSTER" ? "bg-blue-100 text-blue-700"
-                        : "bg-gray-100 text-gray-600"
+                        : log.actor === "SYSTEM" ? "bg-gray-100 text-gray-600"
+                        : "bg-blue-100 text-blue-700"
                       }`}>{log.actor}</span>
                       <span className="text-xs font-medium text-gray-700">{log.action.replace(/_/g, " ")}</span>
                       {log.fromStatus && log.toStatus && (
@@ -799,8 +833,8 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
-      {/* Delete claim */}
-      <div className="flex justify-end pb-2">
+      {/* Delete claim — Manager / Admin only */}
+      {canDeleteClaim && <div className="flex justify-end pb-2">
         {!confirmDelete ? (
           <button
             onClick={() => setConfirmDelete(true)}
@@ -826,7 +860,7 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             </button>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

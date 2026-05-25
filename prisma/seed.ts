@@ -9,7 +9,7 @@
  */
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient, ClaimType, ClaimStatus } from "@prisma/client";
+import { PrismaClient, ClaimType, ClaimStatus, UserRole } from "@prisma/client";
 import * as Minio from "minio";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
@@ -59,6 +59,21 @@ async function uploadPdf(filePath: string, fileName: string): Promise<string> {
   return `http://${endpoint}:${port}/${BUCKET}/${key}`;
 }
 
+// ── User manifest ─────────────────────────────────────────────────────────────
+const USERS = [
+  // Customers — can submit & view their own claims
+  { username: "james.hartwell",  password: "demo123",  name: "James R. Hartwell",  email: "james.hartwell@email.example",  role: UserRole.CUSTOMER },
+  { username: "sofia.reyes",     password: "demo123",  name: "Sofia M. Reyes",     email: "sofia.reyes@email.example",     role: UserRole.CUSTOMER },
+  { username: "amara.okonkwo",   password: "demo123",  name: "Amara N. Okonkwo",   email: "amara.okonkwo@email.example",   role: UserRole.CUSTOMER },
+  // Agents — full visibility, no delete / no override
+  { username: "sarah.chen",      password: "demo123",  name: "Sarah Chen",          email: "sarah.chen@insurtech.example",  role: UserRole.AGENT },
+  { username: "mike.torres",     password: "demo123",  name: "Mike Torres",         email: "mike.torres@insurtech.example", role: UserRole.AGENT },
+  // Manager — full visibility + delete + override AI
+  { username: "lisa.park",       password: "demo123",  name: "Lisa Park",           email: "lisa.park@insurtech.example",   role: UserRole.MANAGER },
+  // Admin — all permissions
+  { username: "admin",           password: "admin123", name: "System Admin",        email: "admin@insurtech.example",       role: UserRole.ADMIN },
+];
+
 // ── Seed manifest ─────────────────────────────────────────────────────────────
 const SEEDS = [
   {
@@ -103,6 +118,18 @@ const SEEDS = [
 // ── Main ──────────────────────────────────────────────────────────────────────
 async function main() {
   const docsDir = path.resolve(process.cwd(), "test-documents");
+
+  // ── Seed users ───────────────────────────────────────────────────────────────
+  console.log("Seeding demo users…");
+  for (const u of USERS) {
+    await prisma.user.upsert({
+      where: { username: u.username },
+      update: {},
+      create: u,
+    });
+    console.log(`  ✓  ${u.role.padEnd(8)}  ${u.username}`);
+  }
+  console.log();
 
   if (!fs.existsSync(docsDir)) {
     console.warn("⚠️  test-documents/ not found — run: npm run generate:test-docs");

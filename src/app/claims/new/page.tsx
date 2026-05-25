@@ -2,12 +2,17 @@
 
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
+import { useUser } from "@/components/UserContext";
 
 type Mode = "document" | "policy";
 
 export default function NewClaimPage() {
   const router = useRouter();
-  const [mode, setMode] = useState<Mode>("document");
+  const authUser = useUser();
+  const isCustomer = authUser?.role === "CUSTOMER";
+
+  // Customers are locked to policy mode; staff can switch
+  const [mode, setMode] = useState<Mode>(isCustomer ? "policy" : "document");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [primaryFile, setPrimaryFile] = useState<File | null>(null);
@@ -28,7 +33,6 @@ export default function NewClaimPage() {
       const existing = new Set(prev.map((f) => f.name));
       return [...prev, ...incoming.filter((f) => !existing.has(f.name))];
     });
-    // Reset so the same file can be re-added after removal
     if (additionalRef.current) additionalRef.current.value = "";
   }
 
@@ -38,7 +42,7 @@ export default function NewClaimPage() {
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!primaryFile) { setError("Please select a document to upload."); return; }
+    if (!primaryFile) { setError("Please select a file to upload."); return; }
 
     setLoading(true);
     setError(null);
@@ -72,36 +76,40 @@ export default function NewClaimPage() {
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">New Claim</h1>
         <p className="text-sm text-gray-500 mt-1">
-          Choose how you&apos;d like to submit your claim.
+          {isCustomer
+            ? "Upload your insurance policy and describe what happened."
+            : "Choose how you'd like to submit this claim."}
         </p>
       </div>
 
-      {/* Mode toggle */}
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          type="button"
-          onClick={() => handleModeChange("document")}
-          className={`flex flex-col items-start gap-1 p-4 rounded-xl border-2 text-left transition-colors ${
-            mode === "document" ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-300"
-          }`}
-        >
-          <span className="text-lg">📋</span>
-          <span className="text-sm font-semibold text-gray-900">Claim Form</span>
-          <span className="text-xs text-gray-500">Upload a completed claim document — AI extracts all details automatically.</span>
-        </button>
+      {/* Mode toggle — staff only */}
+      {!isCustomer && (
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => handleModeChange("document")}
+            className={`flex flex-col items-start gap-1 p-4 rounded-xl border-2 text-left transition-colors ${
+              mode === "document" ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-300"
+            }`}
+          >
+            <span className="text-lg">📋</span>
+            <span className="text-sm font-semibold text-gray-900">Claim Form</span>
+            <span className="text-xs text-gray-500">Upload a completed claim document — AI extracts all details automatically.</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => handleModeChange("policy")}
-          className={`flex flex-col items-start gap-1 p-4 rounded-xl border-2 text-left transition-colors ${
-            mode === "policy" ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-300"
-          }`}
-        >
-          <span className="text-lg">📄</span>
-          <span className="text-sm font-semibold text-gray-900">Policy + Description</span>
-          <span className="text-xs text-gray-500">Upload your policy and describe what happened — AI may ask for supporting evidence.</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => handleModeChange("policy")}
+            className={`flex flex-col items-start gap-1 p-4 rounded-xl border-2 text-left transition-colors ${
+              mode === "policy" ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-300"
+            }`}
+          >
+            <span className="text-lg">📄</span>
+            <span className="text-sm font-semibold text-gray-900">Policy + Description</span>
+            <span className="text-xs text-gray-500">Upload a policy and describe the incident — AI may ask for supporting evidence.</span>
+          </button>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="bg-white rounded-xl border border-gray-200 p-6 space-y-5">
 
@@ -137,7 +145,7 @@ export default function NewClaimPage() {
           </div>
         </div>
 
-        {/* Description — only for policy mode */}
+        {/* Description — policy mode only */}
         {mode === "policy" && (
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -153,7 +161,7 @@ export default function NewClaimPage() {
           </div>
         )}
 
-        {/* Additional supporting documents */}
+        {/* Supporting documents */}
         <div>
           <div className="flex items-center justify-between mb-2">
             <label className="block text-sm font-medium text-gray-700">
@@ -203,7 +211,7 @@ export default function NewClaimPage() {
           )}
         </div>
 
-        {/* Summary badge */}
+        {/* File count badge */}
         {totalFiles > 0 && (
           <div className="flex items-center gap-2 text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
             <span>📎</span>
@@ -234,7 +242,7 @@ export default function NewClaimPage() {
                 <li>AI reads your policy to understand what&apos;s covered</li>
                 <li>It reviews your description against the policy terms</li>
                 <li>Supporting documents you attach are analysed immediately</li>
-                <li>Once satisfied, produces a full fraud assessment and decision</li>
+                <li>Once satisfied, produces a full assessment and decision</li>
               </ul>
             </>
           )}

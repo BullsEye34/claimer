@@ -15,10 +15,23 @@ model Claimant {
   claims    Claim[]
 }
 
+model User {
+  id        String   @id @default(cuid())
+  username  String   @unique
+  password  String   // plain text — demo only
+  name      String
+  email     String
+  role      UserRole
+  createdAt DateTime @default(now())
+  claims    Claim[]  @relation("SubmittedBy")
+}
+
 model Claim {
   id              String          @id @default(cuid())
   claimantId      String
   claimant        Claimant        @relation(fields: [claimantId], references: [id])
+  submittedById   String?
+  submittedBy     User?           @relation("SubmittedBy", fields: [submittedById], references: [id])
   type            ClaimType
   status          ClaimStatus     @default(PENDING)
   isPolicyClaim   Boolean         @default(false)
@@ -136,6 +149,13 @@ enum FlagSeverity {
   LOW
   MEDIUM
   HIGH
+}
+
+enum UserRole {
+  CUSTOMER
+  AGENT
+  MANAGER
+  ADMIN
 }
 
 enum Provider {

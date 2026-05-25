@@ -4,8 +4,10 @@ import { prisma } from "@/lib/prisma";
 import { uploadFile } from "@/lib/minio";
 import { claimQueue } from "@/lib/queue";
 import { ClaimStatus, ClaimType, MessageRole } from "@prisma/client";
+import { getSession } from "@/lib/auth";
 
 export async function GET(req: NextRequest) {
+  const session = await getSession();
   const { searchParams } = new URL(req.url);
   const status = searchParams.get("status");
   const type = searchParams.get("type");
@@ -14,8 +16,14 @@ export async function GET(req: NextRequest) {
     ? (status as ClaimStatus)
     : undefined;
 
+  // Customers only see claims they submitted
+  const ownerFilter = session?.role === "CUSTOMER"
+    ? { submittedById: session.id }
+    : {};
+
   const claims = await prisma.claim.findMany({
     where: {
+      ...ownerFilter,
       ...(validStatus ? { status: validStatus } : {}),
       ...(type ? { type: type as ClaimType } : {}),
     },
@@ -31,6 +39,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const session = await getSession();
   const formData = await req.formData();
   const file = formData.get("file") as File | null;
   const isPolicyClaim = formData.get("isPolicyClaim") === "true";
@@ -56,6 +65,8 @@ export async function POST(req: NextRequest) {
       type: ClaimType.PROPERTY,
       status: ClaimStatus.PENDING,
       isPolicyClaim,
+      // Tag with the logged-in user so customers can see their own claims
+      ...(session ? { submittedById: session.id } : {}),
     },
   });
 

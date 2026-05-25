@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { getSession } from "@/lib/auth";
 import { formatCurrency, fraudScoreBg, statusColor } from "@/lib/utils";
 import Link from "next/link";
 
@@ -7,10 +8,17 @@ export default async function ClaimsPage({
 }: {
   searchParams: Promise<{ status?: string; type?: string }>;
 }) {
-  const { status, type } = await searchParams;
+  const [{ status, type }, session] = await Promise.all([
+    searchParams,
+    getSession(),
+  ]);
+
+  const isCustomer = session?.role === "CUSTOMER";
+  const ownerFilter = isCustomer ? { submittedById: session!.id } : {};
 
   const claims = await prisma.claim.findMany({
     where: {
+      ...ownerFilter,
       ...(status ? { status: status as never } : {}),
       ...(type ? { type: type as never } : {}),
     },
@@ -24,7 +32,14 @@ export default async function ClaimsPage({
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold text-gray-900">Claims</h1>
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-900">
+            {isCustomer ? "My Claims" : "Claims"}
+          </h1>
+          {isCustomer && (
+            <p className="text-sm text-gray-500 mt-0.5">Claims you have submitted</p>
+          )}
+        </div>
         <Link
           href="/claims/new"
           className="bg-gray-900 text-white text-sm px-4 py-2 rounded-lg hover:bg-gray-700 transition-colors"
@@ -33,6 +48,7 @@ export default async function ClaimsPage({
         </Link>
       </div>
 
+      {/* Filters */}
       <div className="flex gap-3 flex-wrap">
         <div className="flex gap-1 bg-white border border-gray-200 rounded-lg p-1">
           {statusFilters.map((s) => (
@@ -68,7 +84,21 @@ export default async function ClaimsPage({
 
       <div className="bg-white rounded-xl border border-gray-200 divide-y divide-gray-50">
         {claims.length === 0 && (
-          <p className="px-6 py-12 text-sm text-gray-400 text-center">No claims match filters.</p>
+          <div className="px-6 py-12 text-center">
+            <p className="text-sm text-gray-400">
+              {isCustomer
+                ? "You haven't submitted any claims yet."
+                : "No claims match filters."}
+            </p>
+            {isCustomer && (
+              <Link
+                href="/claims/new"
+                className="mt-3 inline-block text-sm text-gray-900 underline underline-offset-2"
+              >
+                Submit your first claim
+              </Link>
+            )}
+          </div>
         )}
         {claims.map((claim) => (
           <Link
@@ -84,12 +114,13 @@ export default async function ClaimsPage({
               </p>
             </div>
             <div className="flex items-center gap-3">
-              {claim.fraudFlags.length > 0 && (
+              {/* Hide fraud details from customers */}
+              {!isCustomer && claim.fraudFlags.length > 0 && (
                 <span className="text-xs text-red-500 font-medium">
                   {claim.fraudFlags.length} flag{claim.fraudFlags.length > 1 ? "s" : ""}
                 </span>
               )}
-              {claim.fraudScore !== null && (
+              {!isCustomer && claim.fraudScore !== null && (
                 <span
                   className={`text-xs px-2 py-0.5 rounded-full font-medium ${fraudScoreBg(claim.fraudScore)}`}
                 >
