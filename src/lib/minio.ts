@@ -20,20 +20,6 @@ export async function ensureBucket() {
   const exists = await minioClient.bucketExists(BUCKET);
   if (!exists) {
     await minioClient.makeBucket(BUCKET);
-    await minioClient.setBucketPolicy(
-      BUCKET,
-      JSON.stringify({
-        Version: "2012-10-17",
-        Statement: [
-          {
-            Effect: "Allow",
-            Principal: { AWS: ["*"] },
-            Action: ["s3:GetObject"],
-            Resource: [`arn:aws:s3:::${BUCKET}/*`],
-          },
-        ],
-      })
-    );
   }
 }
 
@@ -49,4 +35,27 @@ export async function uploadFile(
     "Content-Type": mimeType,
   });
   return `http://${process.env.MINIO_ENDPOINT ?? "localhost"}:${process.env.MINIO_PORT ?? "9000"}/${BUCKET}/${key}`;
+}
+
+/**
+ * Download a file from MinIO using the SDK directly.
+ * Parses the object key from the stored file URL.
+ * This avoids needing a public bucket policy.
+ */
+export async function downloadFile(fileUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
+  // URL format: http://<endpoint>:<port>/<bucket>/<key>
+  const key = fileUrl.split(`/${BUCKET}/`)[1];
+  if (!key) throw new Error(`Cannot parse object key from URL: ${fileUrl}`);
+
+  const stat = await minioClient.statObject(BUCKET, key);
+  const mimeType = (stat.metaData?.["content-type"] as string) ?? "application/octet-stream";
+
+  const stream = await minioClient.getObject(BUCKET, key);
+
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+    stream.on("end", () => resolve({ buffer: Buffer.concat(chunks), mimeType }));
+    stream.on("error", reject);
+  });
 }

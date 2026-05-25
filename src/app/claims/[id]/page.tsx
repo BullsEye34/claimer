@@ -132,8 +132,8 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             </div>
           )}
 
-          {/* AI reasoning */}
-          {claim.fraudReasoning && (
+          {/* AI reasoning — only shown for successful analysis (not error messages) */}
+          {claim.fraudReasoning && !claim.fraudReasoning.startsWith("Analysis failed:") && (
             <p className="text-sm text-gray-600 leading-relaxed">{claim.fraudReasoning}</p>
           )}
 
@@ -153,14 +153,20 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             </div>
           )}
 
-          {/* Analysis incomplete state — job errored before writing a score */}
+          {/* Analysis failed — job errored, error message stored in fraudReasoning */}
           {claim.fraudScore === null && claim.fraudFlags.length === 0 && (
             <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-sm text-amber-800 space-y-1">
               <p className="font-medium">Analysis did not complete</p>
-              <p className="text-amber-700">
-                The AI pipeline failed — usually because no LLM provider is configured or the API key is missing.
-                Go to <Link href="/settings" className="underline font-medium">Settings</Link> to configure a provider, then click Re-analyze.
-              </p>
+              {claim.fraudReasoning?.startsWith("Analysis failed:") ? (
+                <p className="text-amber-700 font-mono text-xs break-all">
+                  {claim.fraudReasoning}
+                </p>
+              ) : (
+                <p className="text-amber-700">
+                  The AI pipeline failed — usually because no LLM provider is configured or the API key is missing.
+                  Go to <Link href="/settings" className="underline font-medium">Settings</Link> to configure a provider, then click Re-analyze.
+                </p>
+              )}
             </div>
           )}
         </div>

@@ -17,7 +17,8 @@ import {
 function getClient(config: LLMConfig) {
   return new OpenAI({
     baseURL: config.baseUrl ?? "http://localhost:11434/v1",
-    apiKey: config.apiKey ?? "ollama",
+    // Local servers don't validate keys, but the SDK requires a non-empty string.
+    apiKey: config.apiKey || "no-key-required",
   });
 }
 

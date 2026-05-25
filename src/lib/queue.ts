@@ -3,6 +3,7 @@ import IORedis from "ioredis";
 import { prisma } from "./prisma";
 import { runRuleEngine, buildFraudEdges } from "./fraud-engine";
 import { extractClaimData, scoreFraud, estimatePayout } from "./llm";
+import { downloadFile } from "./minio";
 import { ClaimStatus, ClaimType, FlagSeverity } from "@prisma/client";
 
 const VALID_CLAIM_TYPES = new Set(Object.values(ClaimType));
@@ -21,26 +22,23 @@ export function startWorker() {
 
       await prisma.claim.update({
         where: { id: claimId },
-        data: { status: ClaimStatus.ANALYZING },
+        data: { status: ClaimStatus.ANALYZING, fraudReasoning: null },
       });
 
-      // Step 1: Get the first document for this claim
+      // Step 1: Download the document via MinIO SDK (no HTTP/bucket-policy needed)
       const doc = await prisma.claimDocument.findFirst({ where: { claimId } });
-      let extracted = null;
 
       if (doc) {
-        const response = await fetch(doc.fileUrl);
-        const buffer = Buffer.from(await response.arrayBuffer());
+        const { buffer, mimeType } = await downloadFile(doc.fileUrl);
         const base64 = buffer.toString("base64");
-        const mimeType = doc.fileType;
 
-        extracted = await extractClaimData(base64, mimeType);
+        const extracted = await extractClaimData(base64, mimeType);
 
         await prisma.claim.update({
           where: { id: claimId },
           data: {
             extractedData: extracted as object,
-            rawDescription: extracted.description,
+            rawDescription: extracted.description ?? null,
             amountRequested: extracted.amountRequested ?? null,
             incidentDate: extracted.incidentDate ? new Date(extracted.incidentDate) : null,
             ...(extracted.claimType && VALID_CLAIM_TYPES.has(extracted.claimType as ClaimType)
@@ -53,25 +51,30 @@ export function startWorker() {
       // Step 2: Rule engine
       const ruleFlags = await runRuleEngine(claimId);
 
-      await prisma.fraudFlag.createMany({
-        data: ruleFlags.map((f) => ({
-          claimId,
-          reason: f.reason,
-          severity: f.severity as FlagSeverity,
-        })),
-      });
+      if (ruleFlags.length > 0) {
+        await prisma.fraudFlag.createMany({
+          data: ruleFlags.map((f) => ({
+            claimId,
+            reason: f.reason,
+            severity: f.severity as FlagSeverity,
+          })),
+        });
+      }
 
       // Step 3: AI fraud scoring
       const claim = await prisma.claim.findUnique({
         where: { id: claimId },
         include: { claimant: true },
       });
-      const claimSummary = `Type: ${claim?.type}, Amount: $${claim?.amountRequested ?? "unknown"}, Description: ${claim?.rawDescription ?? "no description"}, Claimant: ${claim?.claimant.name}`;
 
-      const fraudResult = await scoreFraud(
-        claimSummary,
-        ruleFlags.map((f) => f.reason)
-      );
+      const claimSummary = [
+        `Type: ${claim?.type}`,
+        `Amount: $${claim?.amountRequested ?? "unknown"}`,
+        `Description: ${claim?.rawDescription ?? "no description"}`,
+        `Claimant: ${claim?.claimant.name}`,
+      ].join(", ");
+
+      const fraudResult = await scoreFraud(claimSummary, ruleFlags.map((f) => f.reason));
 
       // Step 4: Payout estimate (only if not high risk)
       let payoutResult = null;
@@ -79,7 +82,7 @@ export function startWorker() {
         payoutResult = await estimatePayout(claimSummary);
       }
 
-      // Step 5: Determine final status
+      // Step 5: Final status
       const finalStatus =
         fraudResult.recommendation === "APPROVE"
           ? ClaimStatus.APPROVED
@@ -104,13 +107,18 @@ export function startWorker() {
   );
 
   worker.on("failed", async (job, err) => {
-    if (job) {
+    console.error(`[worker] Job ${job?.id} failed:`, err);
+    if (job?.data?.claimId) {
+      const message = err instanceof Error ? err.message : String(err);
       await prisma.claim.update({
         where: { id: job.data.claimId },
-        data: { status: ClaimStatus.FLAGGED },
+        data: {
+          status: ClaimStatus.FLAGGED,
+          // Store the error so the UI can show it instead of a generic message
+          fraudReasoning: `Analysis failed: ${message}`,
+        },
       });
     }
-    console.error(`Job ${job?.id} failed:`, err);
   });
 
   return worker;

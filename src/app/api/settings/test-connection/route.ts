@@ -17,8 +17,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, message: "Connected to Claude" });
     }
 
-    // OpenAI-compatible
-    const client = new OpenAI({ baseURL: baseUrl, apiKey: apiKey ?? "ollama" });
+    // OpenAI-compatible — local servers don't need a real key, but the SDK
+    // requires a non-empty string. Use "no-key-required" as a safe placeholder.
+    const client = new OpenAI({ baseURL: baseUrl, apiKey: apiKey || "no-key-required" });
     const models = await client.models.list();
     const available = models.data.map((m) => m.id);
     const modelFound = available.some((m) => m.includes(model) || model.includes(m));
