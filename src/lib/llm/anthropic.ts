@@ -89,7 +89,9 @@ export const EXTRACTION_PROMPT = `Analyze this insurance claim document or image
   "description": "brief description of the incident",
   "amountRequested": 0.00,
   "location": "city, state or null",
-  "claimantName": "name or null",
+  "claimantName": "full name of the claimant or policyholder or null",
+  "claimantEmail": "email address of the claimant or null",
+  "claimantPhone": "phone number of the claimant or null",
   "policyNumber": "number or null",
   "confidence": 0.0
 }`;

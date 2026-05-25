@@ -5,6 +5,8 @@ export interface ClaimExtractionResult {
   amountRequested?: number;
   location?: string | null;
   claimantName?: string | null;
+  claimantEmail?: string | null;
+  claimantPhone?: string | null;
   policyNumber?: string | null;
   confidence?: number;
 }

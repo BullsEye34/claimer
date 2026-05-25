@@ -34,6 +34,7 @@ export function startWorker() {
 
         const extracted = await extractClaimData(base64, mimeType);
 
+        // Update claim fields from extraction
         await prisma.claim.update({
           where: { id: claimId },
           data: {
@@ -46,6 +47,45 @@ export function startWorker() {
               : {}),
           },
         });
+
+        // Update claimant with contact details extracted from the document.
+        // If the extracted email matches an existing claimant (e.g. a repeat filer),
+        // reassign this claim to them and remove the placeholder row.
+        const { claimantId } = (await prisma.claim.findUnique({
+          where: { id: claimId },
+          select: { claimantId: true },
+        }))!;
+
+        const extractedEmail = extracted.claimantEmail?.trim().toLowerCase() ?? null;
+
+        if (extractedEmail) {
+          const existing = await prisma.claimant.findUnique({ where: { email: extractedEmail } });
+
+          if (existing && existing.id !== claimantId) {
+            // Known claimant — reassign claim and drop the placeholder
+            await prisma.claim.update({ where: { id: claimId }, data: { claimantId: existing.id } });
+            await prisma.claimant.delete({ where: { id: claimantId } });
+          } else {
+            // New claimant — fill in the placeholder with real data
+            await prisma.claimant.update({
+              where: { id: claimantId },
+              data: {
+                ...(extracted.claimantName ? { name: extracted.claimantName } : {}),
+                email: extractedEmail,
+                ...(extracted.claimantPhone ? { phone: extracted.claimantPhone } : {}),
+              },
+            });
+          }
+        } else if (extracted.claimantName) {
+          // No email in doc — at least fix the name
+          await prisma.claimant.update({
+            where: { id: claimantId },
+            data: {
+              name: extracted.claimantName,
+              ...(extracted.claimantPhone ? { phone: extracted.claimantPhone } : {}),
+            },
+          });
+        }
       }
 
       // Step 2: Rule engine

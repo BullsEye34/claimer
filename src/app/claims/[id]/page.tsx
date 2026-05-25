@@ -210,18 +210,37 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
 
       {/* Documents */}
       {claim.documents.length > 0 && (
-        <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h2 className="font-medium text-gray-900 mb-3">Documents</h2>
+        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
+          <h2 className="font-medium text-gray-900">Documents</h2>
           {claim.documents.map((doc) => (
-            <a
-              key={doc.id}
-              href={doc.fileUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-2 text-sm text-blue-600 hover:underline"
-            >
-              📄 {doc.fileName}
-            </a>
+            <div key={doc.id} className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-gray-500">📄 {doc.fileName}</span>
+                <a
+                  href={`/api/documents/${doc.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-blue-600 hover:underline"
+                >
+                  Open in new tab ↗
+                </a>
+              </div>
+              {doc.fileType === "application/pdf" ? (
+                <iframe
+                  src={`/api/documents/${doc.id}`}
+                  title={doc.fileName}
+                  className="w-full rounded-lg border border-gray-200"
+                  style={{ height: "700px" }}
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={`/api/documents/${doc.id}`}
+                  alt={doc.fileName}
+                  className="w-full rounded-lg border border-gray-200 object-contain max-h-[700px]"
+                />
+              )}
+            </div>
           ))}
         </div>
       )}
