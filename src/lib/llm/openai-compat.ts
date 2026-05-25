@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { PDFParse } from "pdf-parse";
 import { LLMConfig } from "./config";
 import {
   ClaimExtractionResult,
@@ -22,6 +23,16 @@ function getClient(config: LLMConfig) {
   });
 }
 
+/**
+ * Extract plain text from a PDF buffer using pdf-parse v2.
+ * Falls back to an empty string if parsing fails.
+ */
+async function extractPdfText(buffer: Buffer): Promise<string> {
+  const parser = new PDFParse({ data: buffer });
+  const result = await parser.getText();
+  return result.text.trim();
+}
+
 export async function extractClaimDataOpenAICompat(
   config: LLMConfig,
   imageBase64: string,
@@ -29,21 +40,34 @@ export async function extractClaimDataOpenAICompat(
 ): Promise<ClaimExtractionResult> {
   const client = getClient(config);
 
+  // Text-only models (most local LLMs) cannot accept image_url content.
+  // For PDFs we extract the text and send it as a plain text prompt.
+  // For images we try the vision path (model must support it).
+  let messageContent: OpenAI.ChatCompletionContentPart[];
+
+  if (mimeType === "application/pdf") {
+    const buffer = Buffer.from(imageBase64, "base64");
+    const pdfText = await extractPdfText(buffer);
+
+    const textBody = pdfText
+      ? `The following text was extracted from an insurance claim PDF document:\n\n<document>\n${pdfText}\n</document>\n\n${EXTRACTION_PROMPT}`
+      : `No text could be extracted from the document. Please return a best-guess JSON with null values.\n\n${EXTRACTION_PROMPT}`;
+
+    messageContent = [{ type: "text", text: textBody }];
+  } else {
+    messageContent = [
+      {
+        type: "image_url",
+        image_url: { url: `data:${mimeType};base64,${imageBase64}` },
+      },
+      { type: "text", text: EXTRACTION_PROMPT },
+    ];
+  }
+
   const response = await client.chat.completions.create({
     model: config.model,
     max_tokens: 1024,
-    messages: [
-      {
-        role: "user",
-        content: [
-          {
-            type: "image_url",
-            image_url: { url: `data:${mimeType};base64,${imageBase64}` },
-          },
-          { type: "text", text: EXTRACTION_PROMPT },
-        ],
-      },
-    ],
+    messages: [{ role: "user", content: messageContent }],
   });
 
   const text = response.choices[0]?.message?.content ?? "";

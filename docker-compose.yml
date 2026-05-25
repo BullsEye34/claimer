@@ -25,6 +25,7 @@ services:
       - ./prisma:/app/prisma
       - ./public:/app/public
       - ./.env:/app/.env
+      - ./test-documents:/app/test-documents
 
   postgres:
     image: postgres:16-alpine
