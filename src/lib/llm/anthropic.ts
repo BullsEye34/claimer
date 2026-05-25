@@ -162,47 +162,59 @@ export function buildPolicyAssessmentPrompt(
       ? "\n\nIMPORTANT: You have already asked one clarifying question. You MUST now provide a final ASSESSMENT — do not ask another question."
       : "";
 
-  return `You are an insurance claims specialist reviewing a new claim.
+  const evidenceSummary = additionalContext
+    ? `DOCUMENTS ATTACHED BY CLAIMANT:\n<evidence>\n${additionalContext}\n</evidence>`
+    : `DOCUMENTS ATTACHED BY CLAIMANT: none`;
 
-The claimant has provided their policy document above and written the following description of the incident:
+  return `You are an insurance claims specialist. A claimant has uploaded their policy and described an incident.
 
+CLAIMANT'S DESCRIPTION:
 <description>
 ${userDescription}
 </description>
-${additionalContext ? `\n<additional_evidence>\n${additionalContext}\n</additional_evidence>` : ""}
 
-Follow these rules strictly:
+${evidenceSummary}
 
-RULE 1 — CHECK COVERAGE FIRST
-If the incident is clearly NOT covered by the policy (e.g. excluded peril, lapsed policy, wrong claim type), return an ASSESSMENT with recommendation REJECT immediately.
+⚠ CRITICAL: The section above labelled "DOCUMENTS ATTACHED BY CLAIMANT" is the COMPLETE and ONLY inventory of evidence the claimant has submitted. Do NOT assume, invent, or hallucinate any document that does not appear there. If it says "none", zero documents have been provided — treat it as such in every step below.
 
-RULE 2 — ASK FOR REQUIRED DOCUMENTS BEFORE ASSESSING
-Read the policy carefully for mandatory submission requirements (e.g. "police report within 48 hours", "itemized hospital bill", "death certificate", "proof of purchase"). If ANY required document has NOT yet been provided in the conversation, you MUST return a QUESTION asking for it. Do NOT issue an ASSESSMENT simply because a required document is missing — ask for it instead.
+---
 
-RULE 3 — ASSESS ONLY WHEN YOU HAVE ENOUGH
-Once all mandatory documents are present (or the claimant has explained why they cannot be provided), return an ASSESSMENT.${forceAssessment}
+STEP 1 — COVERAGE CHECK
+Read the policy. If the incident is explicitly excluded or outside the policy's scope, output an ASSESSMENT with recommendation "REJECT".
 
-Return ONLY valid JSON — no markdown, no text outside the JSON.
+STEP 2 — MANDATORY DOCUMENT CHECK${conversationTurn < 2 ? `
+Identify every document the policy requires in order to process this type of claim (e.g. police report, itemized bill, death certificate, receipts, repair estimates).
 
-To ask for a missing document:
-{"type":"QUESTION","question":"...one specific, friendly request naming the exact document or information needed..."}
+For each required document, ask yourself: does it actually appear in the "DOCUMENTS ATTACHED" section above?
+- If the answer is NO for any required document → output a QUESTION for the single most critical missing document. Stop. Do NOT output an ASSESSMENT.
+- Remember: "none" in the evidence section means the claimant has not attached anything. Their text description does not substitute for an actual document.` : `\nYou have already asked the claimant for additional information. Proceed directly to Step 3.`}
+
+STEP 3 — ASSESSMENT
+Output an ASSESSMENT only when all mandatory documents are present, the claim is excluded, or you have already asked one question.${forceAssessment}
+
+---
+
+Output ONLY valid JSON. No markdown, no explanation outside the JSON.
+
+To request a missing document:
+{"type":"QUESTION","question":"<specific, friendly request — name the document and cite the policy requirement>"}
 
 To issue a final decision:
 {
   "type": "ASSESSMENT",
   "claimType": "AUTO|HEALTH|PROPERTY|LIFE|TRAVEL",
   "incidentDate": "YYYY-MM-DD or null",
-  "amountRequested": 0.00,
-  "claimantName": "name from policy or null",
-  "claimantEmail": "email from policy or null",
-  "claimantPhone": "phone number from policy or null",
-  "fraudScore": 0,
-  "reasoning": "concise explanation referencing policy terms and evidence provided",
+  "amountRequested": <number or 0>,
+  "claimantName": "<from policy or null>",
+  "claimantEmail": "<from policy or null>",
+  "claimantPhone": "<from policy or null>",
+  "fraudScore": <0–100>,
+  "reasoning": "<cite specific policy terms and evidence actually provided>",
   "recommendation": "APPROVE|FLAG|REJECT",
-  "payoutEstimate": 0.00
+  "payoutEstimate": <number or 0>
 }
 
-Fraud scoring guide: 0–29 = low risk → APPROVE, 30–60 = medium risk → FLAG, 61–100 = high risk → REJECT.`;
+Fraud scoring: 0–29 → APPROVE, 30–60 → FLAG, 61–100 → REJECT.`;
 }
 
 export function parsePolicyAssessmentJSON(text: string): PolicyAssessmentResult {
