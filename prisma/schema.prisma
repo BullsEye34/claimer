@@ -21,6 +21,7 @@ model Claim {
   claimant        Claimant        @relation(fields: [claimantId], references: [id])
   type            ClaimType
   status          ClaimStatus     @default(PENDING)
+  isPolicyClaim   Boolean         @default(false)
   fraudScore      Float?
   fraudReasoning  String?
   payoutEstimate  Float?
@@ -32,8 +33,19 @@ model Claim {
   updatedAt       DateTime        @updatedAt
   documents       ClaimDocument[]
   fraudFlags      FraudFlag[]
+  messages        ClaimMessage[]
   sourceEdges     FraudEdge[]     @relation("SourceClaim")
   targetEdges     FraudEdge[]     @relation("TargetClaim")
+}
+
+model ClaimMessage {
+  id        String      @id @default(cuid())
+  claimId   String
+  claim     Claim       @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  role      MessageRole
+  content   String
+  fileUrl   String?
+  createdAt DateTime    @default(now())
 }
 
 model ClaimDocument {
@@ -86,9 +98,15 @@ enum ClaimType {
 enum ClaimStatus {
   PENDING
   ANALYZING
+  AWAITING_INFO
   APPROVED
   FLAGGED
   REJECTED
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
 }
 
 enum FlagSeverity {

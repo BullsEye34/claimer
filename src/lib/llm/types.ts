@@ -22,3 +22,19 @@ export interface PayoutResult {
   reasoning: string;
   confidence: number;
 }
+
+export type PolicyAssessmentResult =
+  | { type: "QUESTION"; question: string }
+  | {
+      type: "ASSESSMENT";
+      claimType?: string;
+      incidentDate?: string | null;
+      amountRequested?: number | null;
+      claimantName?: string | null;
+      claimantEmail?: string | null;
+      claimantPhone?: string | null;
+      fraudScore: number;
+      reasoning: string;
+      recommendation: "APPROVE" | "FLAG" | "REJECT";
+      payoutEstimate?: number | null;
+    };

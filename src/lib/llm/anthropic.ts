@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { LLMConfig } from "./config";
-import { ClaimExtractionResult, FraudScoreResult, PayoutResult } from "./types";
+import { ClaimExtractionResult, FraudScoreResult, PayoutResult, PolicyAssessmentResult } from "./types";
 
 function getClient(config: LLMConfig) {
   return new Anthropic({ apiKey: config.apiKey ?? process.env.ANTHROPIC_API_KEY });
@@ -148,4 +148,100 @@ export function parsePayoutJSON(text: string): PayoutResult {
   } catch {
     return { estimate: 0, reasoning: "Unable to parse AI response", confidence: 0 };
   }
+}
+
+// ── Policy-based claim assessment ────────────────────────────────────────────
+
+export function buildPolicyAssessmentPrompt(
+  userDescription: string,
+  conversationTurn: number,
+  additionalContext?: string
+): string {
+  const forceAssessment =
+    conversationTurn >= 2
+      ? "\n\nIMPORTANT: You have already asked one clarifying question. You MUST now provide a final ASSESSMENT — do not ask another question."
+      : "";
+
+  return `You are an insurance claims specialist reviewing a new claim.
+
+The claimant has provided their policy document above and written the following description of the incident:
+
+<description>
+${userDescription}
+</description>
+${additionalContext ? `\n<additional_evidence>\n${additionalContext}\n</additional_evidence>` : ""}
+
+Your job:
+1. Verify whether the incident is covered under the policy
+2. Decide if you need ONE specific piece of additional evidence, OR if you have enough to assess
+3. Return ONLY valid JSON — no markdown, no explanation outside the JSON${forceAssessment}
+
+If you need more evidence, return:
+{"type":"QUESTION","question":"...specific single request for a document, photo, or information..."}
+
+If you have enough information, return:
+{
+  "type": "ASSESSMENT",
+  "claimType": "AUTO|HEALTH|PROPERTY|LIFE|TRAVEL",
+  "incidentDate": "YYYY-MM-DD or null",
+  "amountRequested": 0.00,
+  "claimantName": "name from policy or null",
+  "claimantEmail": "email from policy or null",
+  "claimantPhone": "phone number from policy or null",
+  "fraudScore": 0,
+  "reasoning": "concise explanation referencing policy coverage and evidence",
+  "recommendation": "APPROVE|FLAG|REJECT",
+  "payoutEstimate": 0.00
+}
+
+Scoring guide: 0–29 = low risk (APPROVE), 30–60 = medium risk (FLAG), 61–100 = high risk (REJECT).`;
+}
+
+export function parsePolicyAssessmentJSON(text: string): PolicyAssessmentResult {
+  try {
+    const json = text.match(/\{[\s\S]*\}/)?.[0] ?? "{}";
+    const parsed = JSON.parse(json);
+    if (parsed.type === "QUESTION") return { type: "QUESTION", question: parsed.question ?? "Please provide more information." };
+    return { type: "ASSESSMENT", ...parsed };
+  } catch {
+    return {
+      type: "ASSESSMENT",
+      fraudScore: 50,
+      reasoning: "Unable to parse AI response",
+      recommendation: "FLAG",
+    };
+  }
+}
+
+export async function assessPolicyClaimAnthropic(
+  config: LLMConfig,
+  policyBase64: string,
+  policyMimeType: string,
+  userDescription: string,
+  conversationTurn: number,
+  additionalDocTexts: string[]
+): Promise<PolicyAssessmentResult> {
+  const client = getClient(config);
+  const isPdf = policyMimeType === "application/pdf";
+
+  const policyContent = isPdf
+    ? ({ type: "document" as const, source: { type: "base64" as const, media_type: "application/pdf" as const, data: policyBase64 } })
+    : ({ type: "image" as const, source: { type: "base64" as const, media_type: policyMimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif", data: policyBase64 } });
+
+  const additionalContext = additionalDocTexts.length > 0 ? additionalDocTexts.join("\n\n---\n\n") : undefined;
+
+  const response = await client.messages.create({
+    model: config.model,
+    max_tokens: 1024,
+    messages: [{
+      role: "user",
+      content: [
+        policyContent,
+        { type: "text", text: buildPolicyAssessmentPrompt(userDescription, conversationTurn, additionalContext) },
+      ],
+    }],
+  });
+
+  const text = response.content[0].type === "text" ? response.content[0].text : "";
+  return parsePolicyAssessmentJSON(text);
 }

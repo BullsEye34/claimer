@@ -4,15 +4,17 @@ import {
   extractClaimDataAnthropic,
   scoreFraudAnthropic,
   estimatePayoutAnthropic,
+  assessPolicyClaimAnthropic,
 } from "./anthropic";
 import {
   extractClaimDataOpenAICompat,
   scoreFraudOpenAICompat,
   estimatePayoutOpenAICompat,
+  assessPolicyClaimOpenAICompat,
 } from "./openai-compat";
-import { ClaimExtractionResult, FraudScoreResult, PayoutResult } from "./types";
+import { ClaimExtractionResult, FraudScoreResult, PayoutResult, PolicyAssessmentResult } from "./types";
 
-export type { ClaimExtractionResult, FraudScoreResult, PayoutResult };
+export type { ClaimExtractionResult, FraudScoreResult, PayoutResult, PolicyAssessmentResult };
 export { getLLMConfig } from "./config";
 export { PROVIDER_DEFAULTS } from "./config";
 
@@ -38,6 +40,20 @@ export async function scoreFraud(
     return scoreFraudAnthropic(config, claimSummary, flags);
   }
   return scoreFraudOpenAICompat(config, claimSummary, flags);
+}
+
+export async function assessPolicyClaim(
+  policyBase64: string,
+  policyMimeType: string,
+  userDescription: string,
+  conversationTurn: number,
+  additionalDocTexts: string[]
+): Promise<PolicyAssessmentResult> {
+  const config = await getLLMConfig();
+  if (config.provider === Provider.CLAUDE) {
+    return assessPolicyClaimAnthropic(config, policyBase64, policyMimeType, userDescription, conversationTurn, additionalDocTexts);
+  }
+  return assessPolicyClaimOpenAICompat(config, policyBase64, policyMimeType, userDescription, conversationTurn, additionalDocTexts);
 }
 
 export async function estimatePayout(claimSummary: string): Promise<PayoutResult> {

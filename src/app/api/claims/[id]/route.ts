@@ -10,6 +10,7 @@ export async function GET(_: NextRequest, { params }: { params: Promise<{ id: st
       claimant: true,
       documents: true,
       fraudFlags: true,
+      messages: { orderBy: { createdAt: "asc" } },
       sourceEdges: { include: { targetClaim: { include: { claimant: true } } } },
       targetEdges: { include: { sourceClaim: { include: { claimant: true } } } },
     },

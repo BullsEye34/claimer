@@ -25,6 +25,7 @@ export function statusColor(status: string) {
   const map: Record<string, string> = {
     PENDING: "bg-gray-100 text-gray-700",
     ANALYZING: "bg-blue-100 text-blue-700",
+    AWAITING_INFO: "bg-purple-100 text-purple-700",
     APPROVED: "bg-green-100 text-green-800",
     FLAGGED: "bg-yellow-100 text-yellow-800",
     REJECTED: "bg-red-100 text-red-800",

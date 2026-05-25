@@ -4,10 +4,154 @@ import { use, useEffect, useRef, useState, useCallback } from "react";
 import { formatCurrency, fraudScoreBg, statusColor } from "@/lib/utils";
 import Link from "next/link";
 
+const TERMINAL_STATUSES = ["APPROVED", "FLAGGED", "REJECTED"];
+const OVERRIDE_OPTIONS = ["APPROVED", "FLAGGED", "REJECTED"] as const;
+type OverrideStatus = (typeof OVERRIDE_OPTIONS)[number];
+
+function OverrideModal({
+  currentStatus,
+  onClose,
+  onConfirm,
+}: {
+  currentStatus: string;
+  onClose: () => void;
+  onConfirm: (newStatus: OverrideStatus, justification: string) => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<OverrideStatus | null>(null);
+  const [justification, setJustification] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const justificationOk = justification.trim().length >= 40;
+  const canSubmit = selected !== null && selected !== currentStatus && justificationOk && checked && !submitting;
+
+  async function handleSubmit() {
+    if (!canSubmit || !selected) return;
+    setSubmitting(true);
+    await onConfirm(selected, justification.trim());
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-md mx-4 p-6 space-y-5">
+        {/* Header */}
+        <div className="flex items-start justify-between">
+          <div>
+            <h3 className="font-semibold text-gray-900">Override AI Decision</h3>
+            <p className="text-xs text-gray-500 mt-0.5">
+              This action is logged and cannot be undone automatically.
+            </p>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 text-lg leading-none"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Warning banner */}
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs text-amber-800 space-y-1">
+          <p className="font-semibold">⚠ Adjuster override required</p>
+          <p>
+            The AI decision is based on document analysis and fraud-rule evaluation.
+            Overrides must be backed by direct evidence review. Incorrect overrides
+            may expose the company to financial loss or regulatory risk.
+          </p>
+        </div>
+
+        {/* Status selector */}
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1.5">
+            New Status
+          </label>
+          <div className="grid grid-cols-3 gap-2">
+            {OVERRIDE_OPTIONS.filter((s) => s !== currentStatus).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setSelected(s as OverrideStatus)}
+                className={`py-2 text-xs font-semibold rounded-lg border-2 transition-colors ${
+                  selected === (s as OverrideStatus)
+                    ? s === "APPROVED"
+                      ? "border-green-600 bg-green-50 text-green-700"
+                      : s === "FLAGGED"
+                      ? "border-yellow-500 bg-yellow-50 text-yellow-700"
+                      : "border-red-600 bg-red-50 text-red-700"
+                    : "border-gray-200 text-gray-500 hover:border-gray-300"
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Justification */}
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1.5">
+            Justification
+            <span className={`ml-1 font-normal normal-case ${justificationOk ? "text-green-600" : "text-gray-400"}`}>
+              ({justification.trim().length}/40 chars minimum)
+            </span>
+          </label>
+          <textarea
+            value={justification}
+            onChange={(e) => setJustification(e.target.value)}
+            rows={3}
+            placeholder="State the specific evidence or circumstance that justifies overriding the AI decision…"
+            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-900 resize-none"
+          />
+        </div>
+
+        {/* Confirmation checkbox */}
+        <label className="flex items-start gap-3 cursor-pointer group">
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) => setChecked(e.target.checked)}
+            className="mt-0.5 w-4 h-4 accent-gray-900 cursor-pointer"
+          />
+          <span className="text-xs text-gray-600 leading-relaxed group-hover:text-gray-800 transition-colors">
+            I confirm I have personally reviewed the claim evidence and this override reflects my
+            independent assessment as an authorized adjuster.
+          </span>
+        </label>
+
+        {/* Actions */}
+        <div className="flex gap-3 pt-1">
+          <button
+            onClick={onClose}
+            className="flex-1 py-2 text-sm font-medium rounded-lg border border-gray-300 hover:bg-gray-50 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={handleSubmit}
+            disabled={!canSubmit}
+            className="flex-1 py-2 text-sm font-medium rounded-lg bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            {submitting ? "Saving…" : "Confirm Override"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ClaimMessage {
+  id: string;
+  role: "USER" | "ASSISTANT";
+  content: string;
+  fileUrl: string | null;
+  createdAt: string;
+}
+
 interface Claim {
   id: string;
   type: string;
   status: string;
+  isPolicyClaim: boolean;
   fraudScore: number | null;
   fraudReasoning: string | null;
   payoutEstimate: number | null;
@@ -19,6 +163,7 @@ interface Claim {
   claimant: { name: string; email: string; phone: string | null };
   documents: { id: string; fileName: string; fileUrl: string; fileType: string }[];
   fraudFlags: { id: string; reason: string; severity: string }[];
+  messages: ClaimMessage[];
 }
 
 const severityColor: Record<string, string> = {
@@ -33,7 +178,12 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
   const [loading, setLoading] = useState(true);
   const [reanalyzing, setReanalyzing] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [replyFile, setReplyFile] = useState<File | null>(null);
+  const [replying, setReplying] = useState(false);
+  const [showOverride, setShowOverride] = useState(false);
   const statusRef = useRef<string | null>(null);
+  const replyFileRef = useRef<HTMLInputElement>(null);
 
   const fetchClaim = useCallback(async () => {
     const res = await fetch(`/api/claims/${id}`);
@@ -73,11 +223,49 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
     setUpdatingStatus(false);
   }
 
+  async function overrideStatus(newStatus: OverrideStatus, justification: string) {
+    await fetch(`/api/claims/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: newStatus, justification }),
+    });
+    await fetchClaim();
+    setShowOverride(false);
+  }
+
+  async function sendReply(e: React.FormEvent) {
+    e.preventDefault();
+    if (!replyText.trim() && !replyFile) return;
+    setReplying(true);
+    const form = new FormData();
+    form.append("message", replyText);
+    if (replyFile) form.append("file", replyFile);
+    await fetch(`/api/claims/${id}/reply`, { method: "POST", body: form });
+    setReplyText("");
+    setReplyFile(null);
+    if (replyFileRef.current) replyFileRef.current.value = "";
+    await fetchClaim();
+    setReplying(false);
+  }
+
   if (loading) return <div className="text-sm text-gray-400 py-12 text-center">Loading…</div>;
   if (!claim) return <div className="text-sm text-red-500 py-12 text-center">Claim not found.</div>;
 
+  const statusLabel =
+    claim.status === "ANALYZING" ? "⏳ Analyzing…"
+    : claim.status === "AWAITING_INFO" ? "💬 Awaiting info"
+    : claim.status;
+
   return (
     <div className="space-y-6 max-w-3xl">
+      {showOverride && (
+        <OverrideModal
+          currentStatus={claim.status}
+          onClose={() => setShowOverride(false)}
+          onConfirm={overrideStatus}
+        />
+      )}
+
       <div className="flex items-start justify-between">
         <div>
           <Link href="/claims" className="text-sm text-gray-400 hover:text-gray-600">
@@ -86,21 +274,114 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
           <h1 className="text-xl font-semibold text-gray-900 mt-1">{claim.claimant.name}</h1>
           <p className="text-sm text-gray-400">
             {claim.type} · {new Date(claim.createdAt).toLocaleDateString()}
+            {claim.isPolicyClaim && <span className="ml-2 text-purple-500 font-medium">· Policy Claim</span>}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <span className={`text-xs px-2.5 py-1 rounded-full font-medium ${statusColor(claim.status)}`}>
-            {claim.status === "ANALYZING" ? "⏳ Analyzing…" : claim.status}
-          </span>
-          <button
-            onClick={reanalyze}
-            disabled={reanalyzing || claim.status === "ANALYZING"}
-            className="text-xs px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40"
-          >
-            {reanalyzing ? "Queuing…" : "Re-analyze"}
-          </button>
+          <div className="flex flex-col items-end gap-1">
+            <span className={`text-xs px-2.5 py-1 rounded-full font-medium ${statusColor(claim.status)}`}>
+              {statusLabel}
+            </span>
+            {TERMINAL_STATUSES.includes(claim.status) && (
+              <button
+                onClick={() => setShowOverride(true)}
+                className="text-[10px] text-gray-400 hover:text-gray-600 underline underline-offset-2 transition-colors"
+              >
+                override AI decision
+              </button>
+            )}
+          </div>
+          {!claim.isPolicyClaim && (
+            <button
+              onClick={reanalyze}
+              disabled={reanalyzing || claim.status === "ANALYZING"}
+              className="text-xs px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40"
+            >
+              {reanalyzing ? "Queuing…" : "Re-analyze"}
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Policy claim conversation thread */}
+      {claim.isPolicyClaim && claim.messages.length > 0 && (
+        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
+          <h2 className="font-medium text-gray-900">Claim Conversation</h2>
+          <div className="space-y-3">
+            {claim.messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex gap-3 ${msg.role === "USER" ? "flex-row" : "flex-row-reverse"}`}
+              >
+                <div
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                    msg.role === "USER" ? "bg-gray-200 text-gray-600" : "bg-purple-100 text-purple-700"
+                  }`}
+                >
+                  {msg.role === "USER" ? "U" : "AI"}
+                </div>
+                <div
+                  className={`flex-1 text-sm rounded-xl px-4 py-3 leading-relaxed ${
+                    msg.role === "USER"
+                      ? "bg-gray-100 text-gray-800"
+                      : "bg-purple-50 border border-purple-100 text-purple-900"
+                  }`}
+                >
+                  {msg.content}
+                  {msg.fileUrl && (
+                    <p className="text-xs mt-2 text-gray-500">📎 Attachment uploaded</p>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {/* Inline spinner while analyzing */}
+            {(claim.status === "ANALYZING" || claim.status === "PENDING") && (
+              <div className="flex gap-3 flex-row-reverse">
+                <div className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 bg-purple-100 text-purple-700">
+                  AI
+                </div>
+                <div className="flex-1 text-sm rounded-xl px-4 py-3 bg-purple-50 border border-purple-100 text-purple-400 italic">
+                  Thinking…
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Reply form — only shown when waiting for user input */}
+          {claim.status === "AWAITING_INFO" && (
+            <form onSubmit={sendReply} className="space-y-3 pt-2 border-t border-gray-100">
+              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Your reply</p>
+              <textarea
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                rows={3}
+                placeholder="Describe your response or provide the requested information…"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
+              />
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-sm text-gray-600 cursor-pointer border border-gray-300 rounded-lg px-3 py-1.5 hover:bg-gray-50 transition-colors">
+                  📎 {replyFile ? replyFile.name : "Attach file"}
+                  <input
+                    ref={replyFileRef}
+                    type="file"
+                    accept="image/*,.pdf"
+                    className="hidden"
+                    onChange={(e) => setReplyFile(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={replying || (!replyText.trim() && !replyFile)}
+                  className="ml-auto px-4 py-1.5 bg-purple-600 text-white text-sm font-medium rounded-lg hover:bg-purple-700 disabled:opacity-40 transition-colors"
+                >
+                  {replying ? "Sending…" : "Send Reply"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
 
       {/* Fraud Assessment — shown whenever analysis ran or claim is in a terminal state */}
       {(claim.fraudScore !== null || claim.fraudFlags.length > 0 || claim.status === "FLAGGED" || claim.status === "REJECTED") && (
@@ -114,7 +395,6 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             )}
           </div>
 
-          {/* Score bar */}
           {claim.fraudScore !== null && (
             <div>
               <div className="w-full bg-gray-100 rounded-full h-2">
@@ -132,12 +412,10 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             </div>
           )}
 
-          {/* AI reasoning — only shown for successful analysis (not error messages) */}
           {claim.fraudReasoning && !claim.fraudReasoning.startsWith("Analysis failed:") && (
             <p className="text-sm text-gray-600 leading-relaxed">{claim.fraudReasoning}</p>
           )}
 
-          {/* Rule-based flags */}
           {claim.fraudFlags.length > 0 && (
             <div className="space-y-2">
               <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Rule Flags Triggered</p>
@@ -153,14 +431,11 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             </div>
           )}
 
-          {/* Analysis failed — job errored, error message stored in fraudReasoning */}
           {claim.fraudScore === null && claim.fraudFlags.length === 0 && (
             <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-sm text-amber-800 space-y-1">
               <p className="font-medium">Analysis did not complete</p>
               {claim.fraudReasoning?.startsWith("Analysis failed:") ? (
-                <p className="text-amber-700 font-mono text-xs break-all">
-                  {claim.fraudReasoning}
-                </p>
+                <p className="text-amber-700 font-mono text-xs break-all">{claim.fraudReasoning}</p>
               ) : (
                 <p className="text-amber-700">
                   The AI pipeline failed — usually because no LLM provider is configured or the API key is missing.
@@ -172,7 +447,7 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
-      {/* Extracted Data */}
+      {/* Claim Details */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
         <h2 className="font-medium text-gray-900">Claim Details</h2>
         <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
@@ -201,7 +476,7 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
           </div>
           {claim.rawDescription && (
             <div className="col-span-2">
-              <p className="text-xs text-gray-400 uppercase tracking-wide">AI Description</p>
+              <p className="text-xs text-gray-400 uppercase tracking-wide">Description</p>
               <p className="text-gray-700">{claim.rawDescription}</p>
             </div>
           )}

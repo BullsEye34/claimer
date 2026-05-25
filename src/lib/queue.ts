@@ -2,9 +2,9 @@ import { Queue, Worker } from "bullmq";
 import IORedis from "ioredis";
 import { prisma } from "./prisma";
 import { runRuleEngine, buildFraudEdges } from "./fraud-engine";
-import { extractClaimData, scoreFraud, estimatePayout } from "./llm";
-import { downloadFile } from "./minio";
-import { ClaimStatus, ClaimType, FlagSeverity } from "@prisma/client";
+import { extractClaimData, scoreFraud, estimatePayout, assessPolicyClaim } from "./llm";
+import { downloadFile as minioDownload } from "./minio";
+import { ClaimStatus, ClaimType, FlagSeverity, MessageRole } from "@prisma/client";
 
 const VALID_CLAIM_TYPES = new Set(Object.values(ClaimType));
 
@@ -20,16 +20,145 @@ export function startWorker() {
     async (job) => {
       const { claimId } = job.data as { claimId: string };
 
+      const claimMeta = await prisma.claim.findUnique({
+        where: { id: claimId },
+        select: { isPolicyClaim: true },
+      });
+
       await prisma.claim.update({
         where: { id: claimId },
         data: { status: ClaimStatus.ANALYZING, fraudReasoning: null },
       });
 
+      // ── Policy-based claim pipeline ──────────────────────────────────────────
+      if (claimMeta?.isPolicyClaim) {
+        const policyDoc = await prisma.claimDocument.findFirst({ where: { claimId } });
+        if (!policyDoc) throw new Error("Policy document not found");
+
+        const { buffer: policyBuffer, mimeType: policyMimeType } = await minioDownload(policyDoc.fileUrl);
+        const policyBase64 = policyBuffer.toString("base64");
+
+        // Load conversation history
+        const messages = await prisma.claimMessage.findMany({
+          where: { claimId },
+          orderBy: { createdAt: "asc" },
+        });
+
+        const userDescription = messages.find((m) => m.role === MessageRole.USER)?.content ?? "";
+        const assistantTurns = messages.filter((m) => m.role === MessageRole.ASSISTANT).length;
+
+        // Extract text from any additional evidence docs the user attached in replies
+        const evidenceTexts: string[] = [];
+        for (const msg of messages) {
+          if (msg.role === MessageRole.USER && msg.fileUrl) {
+            try {
+              const { buffer } = await minioDownload(msg.fileUrl);
+              const { PDFParse } = require("pdf-parse"); // eslint-disable-line @typescript-eslint/no-require-imports
+              const parser = new PDFParse({ data: buffer });
+              const result = await parser.getText();
+              evidenceTexts.push(result.text.trim());
+            } catch {
+              // Non-PDF evidence — skip text extraction
+            }
+          }
+        }
+
+        const assessment = await assessPolicyClaim(
+          policyBase64,
+          policyMimeType,
+          userDescription,
+          assistantTurns,
+          evidenceTexts
+        );
+
+        if (assessment.type === "QUESTION") {
+          // AI needs more info — save its question and wait for the user
+          await prisma.claimMessage.create({
+            data: { claimId, role: MessageRole.ASSISTANT, content: assessment.question },
+          });
+          await prisma.claim.update({
+            where: { id: claimId },
+            data: { status: ClaimStatus.AWAITING_INFO },
+          });
+          return; // Stop here — user must reply before we continue
+        }
+
+        // Full assessment received — update claim fields
+        const { claimantId } = (await prisma.claim.findUnique({
+          where: { id: claimId },
+          select: { claimantId: true },
+        }))!;
+
+        const VALID = new Set(Object.values(ClaimType));
+        await prisma.claim.update({
+          where: { id: claimId },
+          data: {
+            rawDescription: userDescription,
+            amountRequested: assessment.amountRequested ?? null,
+            incidentDate: assessment.incidentDate ? new Date(assessment.incidentDate) : null,
+            ...(assessment.claimType && VALID.has(assessment.claimType as ClaimType)
+              ? { type: assessment.claimType as ClaimType }
+              : {}),
+          },
+        });
+
+        // Update claimant from extracted policy data (same merge logic as standard pipeline)
+        const extractedEmail = assessment.claimantEmail?.trim().toLowerCase() ?? null;
+        if (extractedEmail) {
+          const existing = await prisma.claimant.findUnique({ where: { email: extractedEmail } });
+          if (existing && existing.id !== claimantId) {
+            await prisma.claim.update({ where: { id: claimId }, data: { claimantId: existing.id } });
+            await prisma.claimant.delete({ where: { id: claimantId } });
+          } else {
+            await prisma.claimant.update({
+              where: { id: claimantId },
+              data: {
+                ...(assessment.claimantName ? { name: assessment.claimantName } : {}),
+                email: extractedEmail,
+                ...(assessment.claimantPhone ? { phone: assessment.claimantPhone } : {}),
+              },
+            });
+          }
+        } else if (assessment.claimantName) {
+          await prisma.claimant.update({
+            where: { id: claimantId },
+            data: { name: assessment.claimantName, ...(assessment.claimantPhone ? { phone: assessment.claimantPhone } : {}) },
+          });
+        }
+
+        // Run rule engine on the now-updated claim
+        const ruleFlags = await runRuleEngine(claimId);
+        if (ruleFlags.length > 0) {
+          await prisma.fraudFlag.createMany({
+            data: ruleFlags.map((f) => ({ claimId, reason: f.reason, severity: f.severity as FlagSeverity })),
+          });
+        }
+
+        const finalStatus =
+          assessment.recommendation === "APPROVE" ? ClaimStatus.APPROVED
+          : assessment.recommendation === "REJECT" ? ClaimStatus.REJECTED
+          : ClaimStatus.FLAGGED;
+
+        await prisma.claim.update({
+          where: { id: claimId },
+          data: {
+            status: finalStatus,
+            fraudScore: assessment.fraudScore,
+            fraudReasoning: assessment.reasoning,
+            payoutEstimate: assessment.payoutEstimate ?? null,
+          },
+        });
+
+        await buildFraudEdges(claimId);
+        return; // Policy pipeline complete
+      }
+
+      // ── Standard claim pipeline ──────────────────────────────────────────────
       // Step 1: Download the document via MinIO SDK (no HTTP/bucket-policy needed)
       const doc = await prisma.claimDocument.findFirst({ where: { claimId } });
 
       if (doc) {
-        const { buffer, mimeType } = await downloadFile(doc.fileUrl);
+        const { buffer, mimeType } = await minioDownload(doc.fileUrl);
         const base64 = buffer.toString("base64");
 
         const extracted = await extractClaimData(base64, mimeType);

@@ -5,6 +5,7 @@ import {
   ClaimExtractionResult,
   FraudScoreResult,
   PayoutResult,
+  PolicyAssessmentResult,
 } from "./types";
 import {
   EXTRACTION_PROMPT,
@@ -13,6 +14,8 @@ import {
   parseFraudJSON,
   buildPayoutPrompt,
   parsePayoutJSON,
+  buildPolicyAssessmentPrompt,
+  parsePolicyAssessmentJSON,
 } from "./anthropic";
 
 function getClient(config: LLMConfig) {
@@ -89,6 +92,34 @@ export async function scoreFraudOpenAICompat(
 
   const text = response.choices[0]?.message?.content ?? "";
   return parseFraudJSON(text);
+}
+
+export async function assessPolicyClaimOpenAICompat(
+  config: LLMConfig,
+  policyBase64: string,
+  _policyMimeType: string,
+  userDescription: string,
+  conversationTurn: number,
+  additionalDocTexts: string[]
+): Promise<PolicyAssessmentResult> {
+  const client = getClient(config);
+
+  // Extract text from the policy PDF for text-only models.
+  const policyBuffer = Buffer.from(policyBase64, "base64");
+  const policyText = await extractPdfText(policyBuffer);
+
+  const additionalContext = additionalDocTexts.length > 0 ? additionalDocTexts.join("\n\n---\n\n") : undefined;
+
+  const prompt = `The following text was extracted from the claimant's insurance policy document:\n\n<policy>\n${policyText}\n</policy>\n\n${buildPolicyAssessmentPrompt(userDescription, conversationTurn, additionalContext)}`;
+
+  const response = await client.chat.completions.create({
+    model: config.model,
+    max_tokens: 1024,
+    messages: [{ role: "user", content: prompt }],
+  });
+
+  const text = response.choices[0]?.message?.content ?? "";
+  return parsePolicyAssessmentJSON(text);
 }
 
 export async function estimatePayoutOpenAICompat(
