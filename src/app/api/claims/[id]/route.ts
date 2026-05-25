@@ -32,3 +32,17 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   return NextResponse.json(claim);
 }
+
+export async function DELETE(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+
+  await prisma.$transaction([
+    prisma.fraudEdge.deleteMany({ where: { OR: [{ sourceClaimId: id }, { targetClaimId: id }] } }),
+    prisma.fraudFlag.deleteMany({ where: { claimId: id } }),
+    prisma.claimDocument.deleteMany({ where: { claimId: id } }),
+    // ClaimMessage has onDelete: Cascade, handled automatically
+    prisma.claim.delete({ where: { id } }),
+  ]);
+
+  return new NextResponse(null, { status: 204 });
+}

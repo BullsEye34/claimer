@@ -171,15 +171,23 @@ ${userDescription}
 </description>
 ${additionalContext ? `\n<additional_evidence>\n${additionalContext}\n</additional_evidence>` : ""}
 
-Your job:
-1. Verify whether the incident is covered under the policy
-2. Decide if you need ONE specific piece of additional evidence, OR if you have enough to assess
-3. Return ONLY valid JSON — no markdown, no explanation outside the JSON${forceAssessment}
+Follow these rules strictly:
 
-If you need more evidence, return:
-{"type":"QUESTION","question":"...specific single request for a document, photo, or information..."}
+RULE 1 — CHECK COVERAGE FIRST
+If the incident is clearly NOT covered by the policy (e.g. excluded peril, lapsed policy, wrong claim type), return an ASSESSMENT with recommendation REJECT immediately.
 
-If you have enough information, return:
+RULE 2 — ASK FOR REQUIRED DOCUMENTS BEFORE ASSESSING
+Read the policy carefully for mandatory submission requirements (e.g. "police report within 48 hours", "itemized hospital bill", "death certificate", "proof of purchase"). If ANY required document has NOT yet been provided in the conversation, you MUST return a QUESTION asking for it. Do NOT issue an ASSESSMENT simply because a required document is missing — ask for it instead.
+
+RULE 3 — ASSESS ONLY WHEN YOU HAVE ENOUGH
+Once all mandatory documents are present (or the claimant has explained why they cannot be provided), return an ASSESSMENT.${forceAssessment}
+
+Return ONLY valid JSON — no markdown, no text outside the JSON.
+
+To ask for a missing document:
+{"type":"QUESTION","question":"...one specific, friendly request naming the exact document or information needed..."}
+
+To issue a final decision:
 {
   "type": "ASSESSMENT",
   "claimType": "AUTO|HEALTH|PROPERTY|LIFE|TRAVEL",
@@ -189,12 +197,12 @@ If you have enough information, return:
   "claimantEmail": "email from policy or null",
   "claimantPhone": "phone number from policy or null",
   "fraudScore": 0,
-  "reasoning": "concise explanation referencing policy coverage and evidence",
+  "reasoning": "concise explanation referencing policy terms and evidence provided",
   "recommendation": "APPROVE|FLAG|REJECT",
   "payoutEstimate": 0.00
 }
 
-Scoring guide: 0–29 = low risk (APPROVE), 30–60 = medium risk (FLAG), 61–100 = high risk (REJECT).`;
+Fraud scoring guide: 0–29 = low risk → APPROVE, 30–60 = medium risk → FLAG, 61–100 = high risk → REJECT.`;
 }
 
 export function parsePolicyAssessmentJSON(text: string): PolicyAssessmentResult {

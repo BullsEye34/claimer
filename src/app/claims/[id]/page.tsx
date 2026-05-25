@@ -1,6 +1,7 @@
 "use client";
 
 import { use, useEffect, useRef, useState, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { formatCurrency, fraudScoreBg, statusColor } from "@/lib/utils";
 import Link from "next/link";
 
@@ -174,6 +175,7 @@ const severityColor: Record<string, string> = {
 
 export default function ClaimDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  const router = useRouter();
   const [claim, setClaim] = useState<Claim | null>(null);
   const [loading, setLoading] = useState(true);
   const [reanalyzing, setReanalyzing] = useState(false);
@@ -182,6 +184,8 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
   const [replyFile, setReplyFile] = useState<File | null>(null);
   const [replying, setReplying] = useState(false);
   const [showOverride, setShowOverride] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const statusRef = useRef<string | null>(null);
   const replyFileRef = useRef<HTMLInputElement>(null);
 
@@ -221,6 +225,12 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
     });
     await fetchClaim();
     setUpdatingStatus(false);
+  }
+
+  async function deleteClaim() {
+    setDeleting(true);
+    await fetch(`/api/claims/${id}`, { method: "DELETE" });
+    router.push("/claims");
   }
 
   async function overrideStatus(newStatus: OverrideStatus, justification: string) {
@@ -542,6 +552,35 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
           </div>
         </div>
       )}
+
+      {/* Delete claim */}
+      <div className="flex justify-end pb-2">
+        {!confirmDelete ? (
+          <button
+            onClick={() => setConfirmDelete(true)}
+            className="text-xs text-gray-400 hover:text-red-500 transition-colors"
+          >
+            Delete this claim
+          </button>
+        ) : (
+          <div className="flex items-center gap-3 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
+            <p className="text-xs text-red-700 font-medium">Permanently delete this claim and all its data?</p>
+            <button
+              onClick={() => setConfirmDelete(false)}
+              className="text-xs text-gray-500 hover:text-gray-700 underline"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={deleteClaim}
+              disabled={deleting}
+              className="text-xs font-semibold px-3 py-1.5 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-40 transition-colors"
+            >
+              {deleting ? "Deleting…" : "Yes, delete"}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
