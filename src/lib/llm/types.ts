@@ -14,7 +14,7 @@ export interface ClaimExtractionResult {
 export interface FraudScoreResult {
   score: number;
   reasoning: string;
-  recommendation: "APPROVE" | "FLAG" | "REJECT";
+  recommendation: "APPROVE" | "REVIEW" | "FLAG" | "REJECT";
 }
 
 export interface PayoutResult {
@@ -35,6 +35,6 @@ export type PolicyAssessmentResult =
       claimantPhone?: string | null;
       fraudScore: number;
       reasoning: string;
-      recommendation: "APPROVE" | "FLAG" | "REJECT";
+      recommendation: "APPROVE" | "REVIEW" | "FLAG" | "REJECT";
       payoutEstimate?: number | null;
     };

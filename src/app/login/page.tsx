@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 
 const DEMO_ACCOUNTS = [
   {
@@ -46,7 +46,6 @@ const DEMO_ACCOUNTS = [
 ];
 
 export default function LoginPage() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const from = searchParams.get("from") ?? "/";
 
@@ -68,8 +67,11 @@ export default function LoginPage() {
 
     if (res.ok) {
       const data = await res.json();
-      // Customers always go to /claims; others go back to where they came from
-      router.push(data.role === "CUSTOMER" ? "/claims" : from === "/login" ? "/" : from);
+      // Use a hard navigation so the root layout re-runs on the server and picks
+      // up the newly set session cookie — soft router.push() would reuse the
+      // cached layout that still has user=null from before login.
+      const dest = data.role === "CUSTOMER" ? "/claims" : from === "/login" ? "/" : from;
+      window.location.href = dest;
     } else {
       const body = await res.json().catch(() => ({}));
       setError(body.error ?? "Login failed.");

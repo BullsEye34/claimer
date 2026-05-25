@@ -3,6 +3,14 @@ import { getSession } from "@/lib/auth";
 import { formatCurrency, fraudScoreBg, statusColor } from "@/lib/utils";
 import Link from "next/link";
 
+function claimStatusLabel(status: string, payoutApproved: boolean): string {
+  if (status === "APPROVED") return payoutApproved ? "Approved — payout authorized" : "Approved — payout pending";
+  if (status === "PENDING_REVIEW") return "Pending review";
+  if (status === "AWAITING_INFO")  return "Awaiting info";
+  // Capitalise single-word statuses for readability
+  return status.charAt(0) + status.slice(1).toLowerCase();
+}
+
 export default async function ClaimsPage({
   searchParams,
 }: {
@@ -26,7 +34,7 @@ export default async function ClaimsPage({
     orderBy: { createdAt: "desc" },
   });
 
-  const statusFilters = ["", "PENDING", "ANALYZING", "APPROVED", "FLAGGED", "REJECTED"];
+  const statusFilters = ["", "PENDING", "ANALYZING", "PENDING_REVIEW", "AWAITING_INFO", "APPROVED", "FLAGGED", "REJECTED"];
   const typeFilters = ["", "AUTO", "HEALTH", "PROPERTY", "LIFE", "TRAVEL"];
 
   return (
@@ -130,7 +138,7 @@ export default async function ClaimsPage({
               <span
                 className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor(claim.status)}`}
               >
-                {claim.status}
+                {claimStatusLabel(claim.status, claim.payoutApproved)}
               </span>
             </div>
           </Link>

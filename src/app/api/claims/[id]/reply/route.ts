@@ -20,9 +20,11 @@ export async function POST(
 
   // Allow replies when:
   //   - AI asked a question and is waiting for info (AWAITING_INFO)
-  //   - Claim was flagged or rejected but is a policy claim → claimant can provide additional info
+  //   - Claim is under human review (PENDING_REVIEW) — customer can supply more info
+  //   - Claim was flagged or rejected (policy claims) — claimant can appeal with evidence
   const canReply =
     claim.status === ClaimStatus.AWAITING_INFO ||
+    claim.status === ClaimStatus.PENDING_REVIEW ||
     ((claim.status === ClaimStatus.FLAGGED || claim.status === ClaimStatus.REJECTED) && claim.isPolicyClaim);
 
   if (!canReply) {

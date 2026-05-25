@@ -145,7 +145,8 @@ export function startWorker() {
 
         const finalStatus =
           assessment.recommendation === "APPROVE" ? ClaimStatus.APPROVED
-          : assessment.recommendation === "REJECT" ? ClaimStatus.REJECTED
+          : assessment.recommendation === "REVIEW"  ? ClaimStatus.PENDING_REVIEW
+          : assessment.recommendation === "REJECT"  ? ClaimStatus.REJECTED
           : ClaimStatus.FLAGGED;
 
         await prisma.claim.update({
@@ -158,18 +159,18 @@ export function startWorker() {
           },
         });
 
-        // Save the AI assessment as a conversation message for FLAGGED/REJECTED claims.
-        // This enables the claimant to reply with additional information, and ensures
-        // the turn counter (assistantTurns) is >= 1 so the next analysis goes straight
-        // to ASSESSMENT rather than asking another question.
-        if (finalStatus === ClaimStatus.FLAGGED || finalStatus === ClaimStatus.REJECTED) {
-          const statusLabel = finalStatus === ClaimStatus.FLAGGED ? "⚠️ Flagged for review" : "❌ Rejected";
+        // Save an ASSISTANT message for every terminal/semi-terminal outcome so that:
+        // 1. The claimant sees the AI's conclusion in the conversation thread.
+        // 2. assistantTurns >= 1 on the next re-analysis → goes straight to ASSESSMENT.
+        const msgContent: Record<string, string> = {
+          [ClaimStatus.APPROVED]:        `✅ Approved\n\n${assessment.reasoning}\n\nYour claim has been approved. Estimated payout: ${assessment.payoutEstimate ? `$${assessment.payoutEstimate.toFixed(2)}` : "TBD"}. A payment authorization will be completed by our team shortly.`,
+          [ClaimStatus.PENDING_REVIEW]:  `🔍 Under Review\n\n${assessment.reasoning}\n\nYour claim requires additional review by our team. If you have more information or supporting documents, you can submit them below while we review.`,
+          [ClaimStatus.FLAGGED]:         `⚠️ Flagged for review\n\n${assessment.reasoning}\n\nIf you have additional information or supporting documents that address this decision, you can submit them below.`,
+          [ClaimStatus.REJECTED]:        `❌ Rejected\n\n${assessment.reasoning}\n\nIf you believe this is incorrect, you can provide additional information below.`,
+        };
+        if (msgContent[finalStatus]) {
           await prisma.claimMessage.create({
-            data: {
-              claimId,
-              role: MessageRole.ASSISTANT,
-              content: `${statusLabel}\n\n${assessment.reasoning ?? "No further details available."}\n\nIf you have additional information or supporting documents that address this decision, you can submit them below.`,
-            },
+            data: { claimId, role: MessageRole.ASSISTANT, content: msgContent[finalStatus] },
           });
         }
 
@@ -262,17 +263,17 @@ export function startWorker() {
 
       const fraudResult = await scoreFraud(claimSummary, ruleFlags.map((f) => f.reason));
 
+      // Estimate payout for APPROVE and REVIEW outcomes (borderline claims still need a figure for staff review)
       let payoutResult = null;
-      if (fraudResult.score < 70) {
+      if (fraudResult.recommendation === "APPROVE" || fraudResult.recommendation === "REVIEW") {
         payoutResult = await estimatePayout(claimSummary);
       }
 
       const finalStatus =
-        fraudResult.recommendation === "APPROVE"
-          ? ClaimStatus.APPROVED
-          : fraudResult.recommendation === "REJECT"
-          ? ClaimStatus.REJECTED
-          : ClaimStatus.FLAGGED;
+        fraudResult.recommendation === "APPROVE" ? ClaimStatus.APPROVED
+        : fraudResult.recommendation === "REVIEW" ? ClaimStatus.PENDING_REVIEW
+        : fraudResult.recommendation === "REJECT" ? ClaimStatus.REJECTED
+        : ClaimStatus.FLAGGED;
 
       await prisma.claim.update({
         where: { id: claimId },

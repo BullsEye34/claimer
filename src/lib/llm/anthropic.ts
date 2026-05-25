@@ -112,11 +112,17 @@ export function buildFraudPrompt(claimSummary: string, flags: string[]): string 
 Claim: ${claimSummary}
 Rule-based flags: ${flags.length > 0 ? flags.join("; ") : "None"}
 
+Recommendation guide:
+- APPROVE  → score 0–34: clean claim, no significant concerns
+- REVIEW   → score 35–64: borderline — some concerns but not conclusive; requires human adjuster review
+- FLAG     → score 65–80: multiple suspicious indicators; hold for fraud investigation
+- REJECT   → score 81–100: high-confidence fraud or clear policy violation
+
 Return ONLY valid JSON:
 {
   "score": 0-100,
   "reasoning": "concise explanation",
-  "recommendation": "APPROVE|FLAG|REJECT"
+  "recommendation": "APPROVE|REVIEW|FLAG|REJECT"
 }`;
 }
 
@@ -197,9 +203,9 @@ To request missing evidence:
 {"type":"QUESTION","question":"<specific, friendly request naming the exact document and the policy clause requiring it>"}
 
 To issue a final decision:
-{"type":"ASSESSMENT","claimType":"AUTO|HEALTH|PROPERTY|LIFE|TRAVEL","incidentDate":"YYYY-MM-DD or null","amountRequested":0,"claimantName":"full name or null","claimantEmail":"email or null","claimantPhone":"phone or null","fraudScore":0,"reasoning":"cite policy terms and evidence present/absent","recommendation":"APPROVE|FLAG|REJECT","payoutEstimate":0}
+{"type":"ASSESSMENT","claimType":"AUTO|HEALTH|PROPERTY|LIFE|TRAVEL","incidentDate":"YYYY-MM-DD or null","amountRequested":0,"claimantName":"full name or null","claimantEmail":"email or null","claimantPhone":"phone or null","fraudScore":0,"reasoning":"cite policy terms and evidence present/absent","recommendation":"APPROVE|REVIEW|FLAG|REJECT","payoutEstimate":0}
 
-Fraud score: 0–29 = APPROVE · 30–60 = FLAG · 61–100 = REJECT`;
+Fraud score thresholds: 0–29 = APPROVE · 30–60 = REVIEW (needs adjuster) · 61–80 = FLAG · 81–100 = REJECT`;
 }
 
 export function parsePolicyAssessmentJSON(text: string): PolicyAssessmentResult {

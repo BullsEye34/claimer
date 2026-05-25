@@ -7,6 +7,7 @@ import { useUser } from "@/components/UserContext";
 import Link from "next/link";
 
 const TERMINAL_STATUSES = ["APPROVED", "FLAGGED", "REJECTED"];
+const REVIEW_STATUSES   = ["PENDING_REVIEW", "FLAGGED", "ANALYZING"];
 const OVERRIDE_OPTIONS = ["APPROVED", "FLAGGED", "REJECTED"] as const;
 type OverrideStatus = (typeof OVERRIDE_OPTIONS)[number];
 
@@ -167,6 +168,9 @@ interface Claim {
   fraudScore: number | null;
   fraudReasoning: string | null;
   payoutEstimate: number | null;
+  payoutApproved: boolean;
+  payoutApprovedAt: string | null;
+  payoutApprovedBy: string | null;
   amountRequested: number | null;
   rawDescription: string | null;
   incidentDate: string | null;
@@ -205,6 +209,7 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
   const [showOverride, setShowOverride] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [approvingPayout, setApprovingPayout] = useState(false);
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotQuestion, setCopilotQuestion] = useState("");
@@ -267,6 +272,17 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
     });
     await fetchClaim();
     setShowOverride(false);
+  }
+
+  async function handleApprovePayout() {
+    setApprovingPayout(true);
+    await fetch(`/api/claims/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approvePayout: true }),
+    });
+    await fetchClaim();
+    setApprovingPayout(false);
   }
 
   async function askCopilot(e: React.FormEvent) {
@@ -353,8 +369,11 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
   if (!claim) return <div className="text-sm text-red-500 py-12 text-center">Claim not found.</div>;
 
   const statusLabel =
-    claim.status === "ANALYZING" ? "⏳ Analyzing…"
-    : claim.status === "AWAITING_INFO" ? "💬 Awaiting info"
+    claim.status === "ANALYZING"      ? "⏳ Analyzing…"
+    : claim.status === "AWAITING_INFO"  ? "💬 Awaiting info"
+    : claim.status === "PENDING_REVIEW" ? "🔍 Pending review"
+    : claim.status === "APPROVED" && !claim.payoutApproved ? "✅ Approved — payout pending"
+    : claim.status === "APPROVED" && claim.payoutApproved  ? "✅ Approved — payout authorized"
     : claim.status;
 
   return (
@@ -449,8 +468,8 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             )}
           </div>
 
-          {/* Reply form — shown when AI is waiting for info, or when flagged/rejected and claimant wants to appeal */}
-          {(claim.status === "AWAITING_INFO" || ((claim.status === "FLAGGED" || claim.status === "REJECTED") && claim.isPolicyClaim)) && (
+          {/* Reply form — shown for AWAITING_INFO, PENDING_REVIEW, and flagged/rejected policy claims */}
+          {(claim.status === "AWAITING_INFO" || claim.status === "PENDING_REVIEW" || ((claim.status === "FLAGGED" || claim.status === "REJECTED") && claim.isPolicyClaim)) && (
             <form onSubmit={sendReply} className="space-y-3 pt-2 border-t border-gray-100">
               <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
                 {claim.status === "AWAITING_INFO" ? "Your reply" : "Provide additional information"}
@@ -489,13 +508,28 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
       {/* Fraud Assessment — full view for staff; simplified status card for customers */}
       {isCustomer ? (
         // Customers: show a simple decision card without internal risk scores
-        (claim.status === "APPROVED" || claim.status === "FLAGGED" || claim.status === "REJECTED") && (
-          <div className="bg-white rounded-xl border border-gray-200 p-5">
-            <h2 className="font-medium text-gray-900 mb-2">Claim Decision</h2>
-            {claim.status === "APPROVED" && (
+        (claim.status === "APPROVED" || claim.status === "FLAGGED" || claim.status === "REJECTED" || claim.status === "PENDING_REVIEW") && (
+          <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
+            <h2 className="font-medium text-gray-900">Claim Status</h2>
+            {claim.status === "PENDING_REVIEW" && (
+              <p className="text-sm text-orange-800 bg-orange-50 border border-orange-200 rounded-lg px-4 py-3">
+                Your claim is <strong>under review</strong> by our team. We will get back to you shortly. If you have additional information or documents that may help, you can submit them below.
+              </p>
+            )}
+            {claim.status === "APPROVED" && !claim.payoutApproved && (
               <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-4 py-3">
-                Your claim has been <strong>approved</strong>.
-                {claim.payoutEstimate ? ` Estimated payout: ${formatCurrency(claim.payoutEstimate)}.` : ""}
+                Your claim has been <strong>approved</strong>.{" "}
+                {claim.payoutEstimate
+                  ? <>Estimated payout: <strong>{formatCurrency(claim.payoutEstimate)}</strong>. Our team will authorize the payment shortly.</>
+                  : "Our team will authorize the payment shortly."}
+              </p>
+            )}
+            {claim.status === "APPROVED" && claim.payoutApproved && (
+              <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-4 py-3">
+                Your claim has been <strong>approved</strong> and a payout of{" "}
+                <strong>{claim.payoutEstimate ? formatCurrency(claim.payoutEstimate) : "the authorized amount"}</strong>{" "}
+                has been authorized
+                {claim.payoutApprovedAt ? ` on ${new Date(claim.payoutApprovedAt).toLocaleDateString()}` : ""}.
               </p>
             )}
             {claim.status === "FLAGGED" && (
@@ -574,6 +608,41 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             )}
           </div>
         )
+      )}
+
+      {/* Standalone reply form for non-policy claims when customer can provide more info */}
+      {isCustomer && !claim.isPolicyClaim && claim.status === "PENDING_REVIEW" && (
+        <div className="bg-white rounded-xl border border-gray-200 p-5">
+          <h2 className="font-medium text-gray-900 mb-3">Provide Additional Information</h2>
+          <form onSubmit={sendReply} className="space-y-3">
+            <textarea
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              rows={3}
+              placeholder="Share any additional details, context, or documents that may help with your claim…"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
+            />
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-2 text-sm text-gray-600 cursor-pointer border border-gray-300 rounded-lg px-3 py-1.5 hover:bg-gray-50 transition-colors">
+                📎 {replyFile ? replyFile.name : "Attach file"}
+                <input
+                  ref={replyFileRef}
+                  type="file"
+                  accept="image/*,.pdf"
+                  className="hidden"
+                  onChange={(e) => setReplyFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={replying || (!replyText.trim() && !replyFile)}
+                className="ml-auto px-4 py-1.5 bg-purple-600 text-white text-sm font-medium rounded-lg hover:bg-purple-700 disabled:opacity-40 transition-colors"
+              >
+                {replying ? "Sending…" : "Submit Information"}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* Claim Details */}
@@ -672,10 +741,15 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
-      {/* Adjuster Actions — hidden from customers */}
-      {!isCustomer && (claim.status === "FLAGGED" || claim.status === "ANALYZING") && (
+      {/* Adjuster Actions — for staff when a claim needs human decision */}
+      {!isCustomer && REVIEW_STATUSES.includes(claim.status) && (
         <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h2 className="font-medium text-gray-900 mb-3">Adjuster Decision</h2>
+          <h2 className="font-medium text-gray-900 mb-1">Adjuster Decision</h2>
+          {claim.status === "PENDING_REVIEW" && (
+            <p className="text-xs text-orange-700 bg-orange-50 border border-orange-200 rounded-lg px-3 py-2 mb-3">
+              🔍 AI flagged this claim as borderline and requires a human decision before proceeding.
+            </p>
+          )}
           <div className="flex gap-3">
             <button
               onClick={() => updateStatus("APPROVED")}
@@ -685,6 +759,13 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
               Approve
             </button>
             <button
+              onClick={() => updateStatus("FLAGGED")}
+              disabled={updatingStatus || claim.status === "FLAGGED"}
+              className="flex-1 py-2 text-sm font-medium rounded-lg bg-yellow-500 text-white hover:bg-yellow-600 disabled:opacity-40 transition-colors"
+            >
+              Flag for Investigation
+            </button>
+            <button
               onClick={() => updateStatus("REJECTED")}
               disabled={updatingStatus}
               className="flex-1 py-2 text-sm font-medium rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-40 transition-colors"
@@ -692,6 +773,39 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
               Reject
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Payout authorization — shown to staff once claim is approved but payout not yet authorized */}
+      {!isCustomer && claim.status === "APPROVED" && !claim.payoutApproved && (
+        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
+          <div>
+            <h2 className="font-medium text-gray-900">Authorize Payout</h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              AI-estimated payout:{" "}
+              <strong>{claim.payoutEstimate ? formatCurrency(claim.payoutEstimate) : "TBD"}</strong>.
+              Authorize the transfer to the claimant to complete the claim.
+            </p>
+          </div>
+          <button
+            onClick={handleApprovePayout}
+            disabled={approvingPayout}
+            className="px-5 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 disabled:opacity-40 transition-colors"
+          >
+            {approvingPayout ? "Authorizing…" : "Authorize Payout"}
+          </button>
+        </div>
+      )}
+
+      {/* Payout authorized confirmation banner */}
+      {!isCustomer && claim.status === "APPROVED" && claim.payoutApproved && (
+        <div className="bg-green-50 border border-green-200 rounded-xl px-5 py-4">
+          <p className="text-sm font-semibold text-green-800">✅ Payout authorized</p>
+          <p className="text-xs text-green-700 mt-0.5">
+            {claim.payoutEstimate ? `${formatCurrency(claim.payoutEstimate)} ` : ""}
+            authorized by <strong>{claim.payoutApprovedBy}</strong>
+            {claim.payoutApprovedAt ? ` on ${new Date(claim.payoutApprovedAt).toLocaleDateString()}` : ""}
+          </p>
         </div>
       )}
 

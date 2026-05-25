@@ -37,7 +37,10 @@ model Claim {
   isPolicyClaim   Boolean         @default(false)
   fraudScore      Float?
   fraudReasoning  String?
-  payoutEstimate  Float?
+  payoutEstimate    Float?
+  payoutApproved    Boolean   @default(false)
+  payoutApprovedAt  DateTime?
+  payoutApprovedBy  String?
   extractedData   Json?
   rawDescription  String?
   incidentDate    DateTime?
@@ -135,6 +138,7 @@ enum ClaimStatus {
   PENDING
   ANALYZING
   AWAITING_INFO
+  PENDING_REVIEW
   APPROVED
   FLAGGED
   REJECTED

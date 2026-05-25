@@ -35,12 +35,42 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const { id } = await params;
   const session = await getSession();
 
-  if (!session || !canOverride(session.role)) {
-    return NextResponse.json({ error: "Forbidden — Manager or Admin required." }, { status: 403 });
+  // Any authenticated non-customer can interact
+  if (!session || session.role === "CUSTOMER") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const body = await req.json();
+
+  // ── Payout authorization (any staff role) ─────────────────────────────────
+  if (body.approvePayout) {
+    const claim = await prisma.claim.update({
+      where: { id },
+      data: {
+        payoutApproved: true,
+        payoutApprovedAt: new Date(),
+        payoutApprovedBy: session.name,
+      },
+    });
+    await writeAudit({
+      claimId: id,
+      actor: session.name,
+      action: "PAYOUT_AUTHORIZED",
+      note: `Payout authorized by ${session.name}`,
+    });
+    return NextResponse.json(claim);
+  }
+
+  // ── Status change ─────────────────────────────────────────────────────────
   const { status, justification } = body as { status: ClaimStatus; justification?: string };
+
+  // Overrides (with justification) require Manager or Admin
+  if (justification && !canOverride(session.role)) {
+    return NextResponse.json(
+      { error: "Forbidden — Manager or Admin required for overrides." },
+      { status: 403 }
+    );
+  }
 
   const existing = await prisma.claim.findUnique({ where: { id }, select: { status: true } });
   const fromStatus = existing?.status;
