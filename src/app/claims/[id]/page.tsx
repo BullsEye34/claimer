@@ -102,38 +102,65 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       </div>
 
-      {/* Fraud Score */}
-      {claim.fraudScore !== null && (
-        <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <div className="flex items-center justify-between mb-3">
+      {/* Fraud Assessment — shown whenever analysis ran or claim is in a terminal state */}
+      {(claim.fraudScore !== null || claim.fraudFlags.length > 0 || claim.status === "FLAGGED" || claim.status === "REJECTED") && (
+        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
+          <div className="flex items-center justify-between">
             <h2 className="font-medium text-gray-900">Fraud Assessment</h2>
-            <span className={`text-sm font-bold px-3 py-1 rounded-full ${fraudScoreBg(claim.fraudScore)}`}>
-              Score: {claim.fraudScore.toFixed(0)} / 100
-            </span>
+            {claim.fraudScore !== null && (
+              <span className={`text-sm font-bold px-3 py-1 rounded-full ${fraudScoreBg(claim.fraudScore)}`}>
+                Score: {claim.fraudScore.toFixed(0)} / 100
+              </span>
+            )}
           </div>
-          <div className="w-full bg-gray-100 rounded-full h-2 mb-3">
-            <div
-              className={`h-2 rounded-full ${
-                claim.fraudScore < 30 ? "bg-green-500" : claim.fraudScore < 60 ? "bg-yellow-500" : "bg-red-500"
-              }`}
-              style={{ width: `${claim.fraudScore}%` }}
-            />
-          </div>
-          {claim.fraudReasoning && (
-            <p className="text-sm text-gray-600">{claim.fraudReasoning}</p>
+
+          {/* Score bar */}
+          {claim.fraudScore !== null && (
+            <div>
+              <div className="w-full bg-gray-100 rounded-full h-2">
+                <div
+                  className={`h-2 rounded-full transition-all ${
+                    claim.fraudScore < 30 ? "bg-green-500" : claim.fraudScore < 60 ? "bg-yellow-500" : "bg-red-500"
+                  }`}
+                  style={{ width: `${claim.fraudScore}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-xs text-gray-400 mt-1">
+                <span>Low risk</span>
+                <span>High risk</span>
+              </div>
+            </div>
           )}
 
+          {/* AI reasoning */}
+          {claim.fraudReasoning && (
+            <p className="text-sm text-gray-600 leading-relaxed">{claim.fraudReasoning}</p>
+          )}
+
+          {/* Rule-based flags */}
           {claim.fraudFlags.length > 0 && (
-            <div className="mt-4 space-y-2">
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Rule Flags</p>
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Rule Flags Triggered</p>
               {claim.fraudFlags.map((flag) => (
                 <div
                   key={flag.id}
-                  className={`text-xs px-3 py-2 rounded-lg border ${severityColor[flag.severity]}`}
+                  className={`text-xs px-3 py-2.5 rounded-lg border flex items-start gap-2 ${severityColor[flag.severity]}`}
                 >
-                  <span className="font-medium">{flag.severity}</span> — {flag.reason}
+                  <span className="font-semibold shrink-0">{flag.severity}</span>
+                  <span>{flag.reason}</span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Analysis incomplete state — job errored before writing a score */}
+          {claim.fraudScore === null && claim.fraudFlags.length === 0 && (
+            <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-sm text-amber-800 space-y-1">
+              <p className="font-medium">Analysis did not complete</p>
+              <p className="text-amber-700">
+                The AI pipeline failed — usually because no LLM provider is configured or the API key is missing.
+                Go to <Link href="/settings" className="underline font-medium">Settings</Link> to configure a provider, then click Re-analyze.
+              </p>
             </div>
           )}
         </div>
