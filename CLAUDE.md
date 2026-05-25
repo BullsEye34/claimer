@@ -126,3 +126,18 @@ ANTHROPIC_API_KEY  (optional — can also be set via Settings UI)
 ## Docker
 `docker-compose.yml` runs: app (port 3000), postgres (5432), redis (6379), minio (9000 + 9001 console).
 MinIO console: http://localhost:9001 — login: minioadmin / minioadmin.
+
+## Test Documents
+Pre-generated PDFs in `test-documents/`. Regenerate with `npm run generate:test-docs` (script: `scripts/generate-test-docs.js`, uses `pdfkit`).
+
+| File | Scenario | Expected Outcome |
+|---|---|---|
+| `01_auto_claim_thornton.pdf` | Rear-end collision, $4,340, full docs | Low fraud score → APPROVED |
+| `02_health_claim_venkataraman.pdf` | Emergency appendectomy, $10,545 | Low fraud score → APPROVED |
+| `03_property_claim_hartmann.pdf` | Burst pipe / water damage, $26,525 | Medium score (high amount) → may be FLAGGED |
+| `04_travel_claim_kowalski.pdf` | Fractured wrist abroad, trip interruption, $4,845 | Low fraud score → APPROVED |
+| `05_fraud_auto_slate_claim1.pdf` | Hit-and-run, vague, no police report, new claimant, $12,600 | High fraud score → FLAGGED/REJECTED |
+| `06_fraud_property_slate_claim2.pdf` | Burglary 12 days after auto claim, same new claimant, $24,650 | High fraud score, repeat-claimant flag → REJECTED |
+| `07_life_claim_kimura.pdf` | Death benefit, $500,000, full documentation | Low fraud score, high amount → adjuster review |
+
+**Fraud test flow**: Submit `05` first, then `06` using the same email (`k.slate99@fastmail.example`). The rule engine will fire the repeat-claimant flag on `06`, and a FraudEdge will connect both claims in the network graph.

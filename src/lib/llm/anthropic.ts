@@ -13,26 +13,28 @@ export async function extractClaimDataAnthropic(
 ): Promise<ClaimExtractionResult> {
   const client = getClient(config);
 
+  const isPdf = mimeType === "application/pdf";
+  const documentContent = isPdf
+    ? ({
+        type: "document" as const,
+        source: { type: "base64" as const, media_type: "application/pdf" as const, data: imageBase64 },
+      })
+    : ({
+        type: "image" as const,
+        source: {
+          type: "base64" as const,
+          media_type: mimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif",
+          data: imageBase64,
+        },
+      });
+
   const response = await client.messages.create({
     model: config.model,
     max_tokens: 1024,
     messages: [
       {
         role: "user",
-        content: [
-          {
-            type: "image",
-            source: {
-              type: "base64",
-              media_type: mimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif",
-              data: imageBase64,
-            },
-          },
-          {
-            type: "text",
-            text: EXTRACTION_PROMPT,
-          },
-        ],
+        content: [documentContent, { type: "text", text: EXTRACTION_PROMPT }],
       },
     ],
   });

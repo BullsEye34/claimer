@@ -1,6 +1,18 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 
+function stablePosition(id: string) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) {
+    h = Math.imul(31, h) + id.charCodeAt(i);
+    h |= 0;
+  }
+  return {
+    x: Math.abs(h % 700) + 60,
+    y: Math.abs((h >>> 12) % 460) + 60,
+  };
+}
+
 export async function GET() {
   const edges = await prisma.fraudEdge.findMany({
     include: {
@@ -10,35 +22,32 @@ export async function GET() {
   });
 
   const nodeMap = new Map<string, object>();
+
+  function addNode(claimId: string, claim: {
+    status: string;
+    fraudScore: number | null;
+    type: string;
+    claimant: { name: string };
+  }) {
+    if (!nodeMap.has(claimId)) {
+      nodeMap.set(claimId, {
+        id: claimId,
+        data: {
+          label: `${claim.claimant.name}\n${claim.type}`,
+          status: claim.status,
+          fraudScore: claim.fraudScore,
+          claimantName: claim.claimant.name,
+          type: claim.type,
+        },
+        position: stablePosition(claimId),
+        type: "claimNode",
+      });
+    }
+  }
+
   for (const edge of edges) {
-    if (!nodeMap.has(edge.sourceClaimId)) {
-      nodeMap.set(edge.sourceClaimId, {
-        id: edge.sourceClaimId,
-        data: {
-          label: `${edge.sourceClaim.claimant.name}\n${edge.sourceClaim.type}`,
-          status: edge.sourceClaim.status,
-          fraudScore: edge.sourceClaim.fraudScore,
-          claimantName: edge.sourceClaim.claimant.name,
-          type: edge.sourceClaim.type,
-        },
-        position: { x: Math.random() * 600, y: Math.random() * 400 },
-        type: "claimNode",
-      });
-    }
-    if (!nodeMap.has(edge.targetClaimId)) {
-      nodeMap.set(edge.targetClaimId, {
-        id: edge.targetClaimId,
-        data: {
-          label: `${edge.targetClaim.claimant.name}\n${edge.targetClaim.type}`,
-          status: edge.targetClaim.status,
-          fraudScore: edge.targetClaim.fraudScore,
-          claimantName: edge.targetClaim.claimant.name,
-          type: edge.targetClaim.type,
-        },
-        position: { x: Math.random() * 600, y: Math.random() * 400 },
-        type: "claimNode",
-      });
-    }
+    addNode(edge.sourceClaimId, edge.sourceClaim);
+    addNode(edge.targetClaimId, edge.targetClaim);
   }
 
   const nodes = Array.from(nodeMap.values());

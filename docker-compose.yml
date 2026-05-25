@@ -21,9 +21,10 @@ services:
       minio:
         condition: service_started
     volumes:
-      - .:/app
-      - /app/node_modules
-      - /app/.next
+      - ./src:/app/src
+      - ./prisma:/app/prisma
+      - ./public:/app/public
+      - ./.env:/app/.env
 
   postgres:
     image: postgres:16-alpine

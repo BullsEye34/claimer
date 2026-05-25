@@ -43,7 +43,8 @@ export async function uploadFile(
   mimeType: string
 ): Promise<string> {
   await ensureBucket();
-  const key = `${Date.now()}-${fileName}`;
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const key = `${Date.now()}-${safeName}`;
   await minioClient.putObject(BUCKET, key, buffer, buffer.length, {
     "Content-Type": mimeType,
   });

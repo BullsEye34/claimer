@@ -3,7 +3,9 @@ import IORedis from "ioredis";
 import { prisma } from "./prisma";
 import { runRuleEngine, buildFraudEdges } from "./fraud-engine";
 import { extractClaimData, scoreFraud, estimatePayout } from "./llm";
-import { ClaimStatus, FlagSeverity } from "@prisma/client";
+import { ClaimStatus, ClaimType, FlagSeverity } from "@prisma/client";
+
+const VALID_CLAIM_TYPES = new Set(Object.values(ClaimType));
 
 const connection = new IORedis(process.env.REDIS_URL ?? "redis://localhost:6379", {
   maxRetriesPerRequest: null,
@@ -41,7 +43,9 @@ export function startWorker() {
             rawDescription: extracted.description,
             amountRequested: extracted.amountRequested ?? null,
             incidentDate: extracted.incidentDate ? new Date(extracted.incidentDate) : null,
-            type: (extracted.claimType as "AUTO" | "HEALTH" | "PROPERTY" | "LIFE" | "TRAVEL") ?? undefined,
+            ...(extracted.claimType && VALID_CLAIM_TYPES.has(extracted.claimType as ClaimType)
+              ? { type: extracted.claimType as ClaimType }
+              : {}),
           },
         });
       }

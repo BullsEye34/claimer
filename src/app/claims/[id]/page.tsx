@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useEffect, useState, useCallback } from "react";
+import { use, useEffect, useRef, useState, useCallback } from "react";
 import { formatCurrency, fraudScoreBg, statusColor } from "@/lib/utils";
 import Link from "next/link";
 
@@ -33,23 +33,24 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
   const [loading, setLoading] = useState(true);
   const [reanalyzing, setReanalyzing] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const statusRef = useRef<string | null>(null);
 
   const fetchClaim = useCallback(async () => {
     const res = await fetch(`/api/claims/${id}`);
-    if (res.ok) setClaim(await res.json());
+    if (res.ok) {
+      const data: Claim = await res.json();
+      setClaim(data);
+      statusRef.current = data.status;
+    }
     setLoading(false);
   }, [id]);
 
   useEffect(() => {
     fetchClaim();
-    // Poll while analyzing
     const interval = setInterval(() => {
-      setClaim((c) => {
-        if (c?.status === "ANALYZING" || c?.status === "PENDING") {
-          fetchClaim();
-        }
-        return c;
-      });
+      if (statusRef.current === "ANALYZING" || statusRef.current === "PENDING") {
+        fetchClaim();
+      }
     }, 3000);
     return () => clearInterval(interval);
   }, [fetchClaim]);

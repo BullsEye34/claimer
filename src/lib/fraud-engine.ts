@@ -92,10 +92,7 @@ export async function runRuleEngine(claimId: string): Promise<RuleFlag[]> {
 }
 
 export async function buildFraudEdges(claimId: string): Promise<void> {
-  const claim = await prisma.claim.findUnique({
-    where: { id: claimId },
-    include: { claimant: true },
-  });
+  const claim = await prisma.claim.findUnique({ where: { id: claimId } });
   if (!claim) return;
 
   // Link to other claims from same claimant
