@@ -2,6 +2,13 @@
 
 import { useEffect, useState } from "react";
 
+const LOCAL_PORTS: Record<string, string> = {
+  OLLAMA: "11434",
+  LM_STUDIO: "1234",
+  MLX: "8080",
+  CUSTOM: "8080",
+};
+
 const PROVIDERS = [
   {
     value: "CLAUDE",
@@ -24,7 +31,7 @@ const PROVIDERS = [
   {
     value: "LM_STUDIO",
     label: "LM Studio",
-    hint: 'Run locally: open LM Studio → Local Server tab → Start Server.',
+    hint: "Run locally: open LM Studio → Local Server tab → Start Server.",
     baseUrl: "http://localhost:1234/v1",
     defaultModel: "local-model",
     needsKey: false,
@@ -54,7 +61,6 @@ interface TestResult {
   ok: boolean;
   message: string;
   models?: string[];
-  modelFound?: boolean;
 }
 
 export default function SettingsPage() {
@@ -66,9 +72,18 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [saved, setSaved] = useState(false);
+  const [isDocker, setIsDocker] = useState(false);
 
   const current = PROVIDERS.find((p) => p.value === provider)!;
 
+  // Detect Docker environment
+  useEffect(() => {
+    fetch("/api/env")
+      .then((r) => r.json())
+      .then((d) => setIsDocker(d.isDocker ?? false));
+  }, []);
+
+  // Load saved config
   useEffect(() => {
     fetch("/api/settings")
       .then((r) => r.json())
@@ -80,11 +95,17 @@ export default function SettingsPage() {
       });
   }, []);
 
+  function resolvedBaseUrl(rawUrl: string) {
+    if (!isDocker || !rawUrl) return rawUrl;
+    return rawUrl.replace("localhost", "host.docker.internal");
+  }
+
   function handleProviderChange(p: string) {
     setProvider(p);
     setTestResult(null);
     const meta = PROVIDERS.find((x) => x.value === p)!;
-    setBaseUrl(meta.baseUrl ?? "");
+    const url = meta.baseUrl ?? "";
+    setBaseUrl(resolvedBaseUrl(url));
     setModel(meta.defaultModel);
   }
 
@@ -113,6 +134,9 @@ export default function SettingsPage() {
     setTimeout(() => setSaved(false), 3000);
   }
 
+  const port = LOCAL_PORTS[provider];
+  const dockerUrl = port ? `http://host.docker.internal:${port}/v1` : null;
+
   return (
     <div className="max-w-xl mx-auto space-y-6">
       <div>
@@ -121,6 +145,18 @@ export default function SettingsPage() {
           Choose the AI provider powering claim extraction, fraud scoring, and payout estimation.
         </p>
       </div>
+
+      {/* Docker environment banner */}
+      {isDocker && (
+        <div className="flex items-start gap-3 px-4 py-3 bg-blue-50 border border-blue-200 rounded-xl text-sm text-blue-800">
+          <span className="text-base leading-none mt-0.5">🐳</span>
+          <p>
+            Running inside Docker. For local providers, the Base URL is automatically set to{" "}
+            <code className="font-mono text-xs bg-blue-100 px-1 py-0.5 rounded">host.docker.internal</code>{" "}
+            so the container can reach services on your Mac.
+          </p>
+        </div>
+      )}
 
       <div className="bg-white rounded-xl border border-gray-200 p-6 space-y-6">
         {/* Provider selector */}
@@ -163,13 +199,29 @@ export default function SettingsPage() {
         {/* Base URL (not for Claude) */}
         {current.value !== "CLAUDE" && (
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Base URL</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-sm font-medium text-gray-700">Base URL</label>
+              {isDocker && dockerUrl && baseUrl !== dockerUrl && (
+                <button
+                  onClick={() => setBaseUrl(dockerUrl)}
+                  className="text-xs text-blue-600 hover:underline"
+                >
+                  Use Docker URL
+                </button>
+              )}
+            </div>
             <input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-900 font-mono"
-              placeholder="http://localhost:11434/v1"
+              placeholder={resolvedBaseUrl(current.baseUrl ?? "")}
             />
+            {isDocker && baseUrl.includes("localhost") && (
+              <p className="text-xs text-amber-600 mt-1">
+                Using <code className="font-mono">localhost</code> won&apos;t reach your Mac from inside Docker.
+                Click &quot;Use Docker URL&quot; above to fix it.
+              </p>
+            )}
           </div>
         )}
 
@@ -247,28 +299,40 @@ export default function SettingsPage() {
 
       {/* Local setup instructions */}
       {current.isLocal && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-2">
-          <p className="text-sm font-medium text-amber-900">Local Setup Required</p>
-          <p className="text-xs text-amber-700">{current.hint}</p>
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-3">
+          <p className="text-sm font-medium text-amber-900">Local Setup</p>
           {current.value === "MLX" && (
-            <div className="mt-2 text-xs font-mono bg-amber-100 rounded p-2 text-amber-800 space-y-1">
+            <div className="text-xs font-mono bg-amber-100 rounded p-3 text-amber-800 space-y-1">
+              <p className="font-sans font-medium text-amber-900 mb-1 not-italic">
+                Run these in your Mac terminal (not inside Docker):
+              </p>
               <p>pip install mlx-lm</p>
-              <p>mlx_lm.server --model {current.defaultModel}</p>
+              <p>mlx_lm.server --model {current.defaultModel} --port 8080</p>
             </div>
           )}
           {current.value === "OLLAMA" && (
-            <div className="mt-2 text-xs font-mono bg-amber-100 rounded p-2 text-amber-800 space-y-1">
+            <div className="text-xs font-mono bg-amber-100 rounded p-3 text-amber-800 space-y-1">
               <p>brew install ollama</p>
               <p>ollama pull llama3.2-vision</p>
               <p>ollama serve</p>
             </div>
           )}
           {current.value === "LM_STUDIO" && (
-            <div className="mt-2 text-xs font-mono bg-amber-100 rounded p-2 text-amber-800 space-y-1">
+            <div className="text-xs font-mono bg-amber-100 rounded p-3 text-amber-800 space-y-1">
               <p>1. Download LM Studio from lmstudio.ai</p>
               <p>2. Download a vision model (e.g. LLaVA)</p>
               <p>3. Local Server → Start Server</p>
             </div>
+          )}
+          {current.value === "CUSTOM" && (
+            <p className="text-xs text-amber-700">Start any OpenAI-compatible server and point the Base URL above to it.</p>
+          )}
+          {isDocker && (
+            <p className="text-xs text-amber-700 border-t border-amber-200 pt-2">
+              The server must listen on <span className="font-mono">0.0.0.0</span> (not just{" "}
+              <span className="font-mono">127.0.0.1</span>) so Docker can reach it via{" "}
+              <span className="font-mono">host.docker.internal</span>.
+            </p>
           )}
         </div>
       )}
