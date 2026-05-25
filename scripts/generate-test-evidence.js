@@ -524,6 +524,112 @@ async function evidence_04b_expense_receipts() {
   return save(doc, "evidence_04b_expense_receipts.pdf");
 }
 
+async function evidence_04c_booking_confirmations() {
+  const doc = newDoc();
+
+  doc.fontSize(16).font("Helvetica-Bold").text("ORIGINAL BOOKING CONFIRMATIONS", { align: "center" }).moveDown(0.2);
+  doc.fontSize(10).font("Helvetica").fillColor("#555555")
+    .text("Travel Insurance Claim — Amara N. Okonkwo  |  Non-Refundable Payment Proof", { align: "center" })
+    .moveDown(1);
+  doc.fillColor("#000000");
+  hr(doc);
+
+  // ── Section 1: Flight Booking ──────────────────────────────────────────────
+  doc.fontSize(13).font("Helvetica-Bold").text("1.  Original Flight Booking — Transatlantic Airways").moveDown(0.4);
+  doc.font("Helvetica").fontSize(10);
+
+  field(doc, "Booking Reference", "OKONWO-TAW-8821K");
+  field(doc, "Booking Date", "March 4, 2025");
+  field(doc, "Passenger", "Amara N. Okonkwo");
+  field(doc, "Flight", "TAW 0482  —  LOS (Lagos) → LHR (London) → ORD (Chicago)");
+  field(doc, "Scheduled Departure", "April 21, 2025 — 22:15 WAT");
+  field(doc, "Fare Class", "Economy Saver (non-refundable, non-changeable)");
+  field(doc, "Base Fare", "$612.00 USD");
+  field(doc, "Taxes & Fees", "$189.50 USD");
+  field(doc, "Total Charged", "$801.50 USD");
+  field(doc, "Payment Method", "Visa ending 4821 — charged March 4, 2025");
+  field(doc, "Fare Rules", "NON-REFUNDABLE. Changes not permitted after ticketing. No residual value on cancellation.");
+
+  doc.moveDown(0.4);
+  doc.font("Helvetica-Bold").fontSize(9).fillColor("#cc3300")
+    .text("⚠  Economy Saver fares are non-refundable. Ticket value forfeited upon cancellation regardless of cause.", { indent: 10 })
+    .moveDown(0.3);
+  doc.fillColor("#000000");
+
+  doc.font("Helvetica").fontSize(9).fillColor("#555555")
+    .text("Issued by: Transatlantic Airways Reservations  |  Booking Confirmation #TAW-BKG-2025-03-04-8821K", { indent: 10 })
+    .moveDown(0.3);
+  doc.fillColor("#000000");
+  hr(doc);
+
+  // ── Section 2: Destination Hotel Booking ──────────────────────────────────
+  doc.fontSize(13).font("Helvetica-Bold").text("2.  Forfeited Hotel Reservation — Chicago").moveDown(0.4);
+  doc.font("Helvetica").fontSize(10);
+
+  field(doc, "Hotel", "The Riverview Suites Chicago, 330 N. Wabash Ave, Chicago, IL 60611");
+  field(doc, "Confirmation Number", "RVS-CHI-20250312-49072");
+  field(doc, "Booking Date", "March 12, 2025");
+  field(doc, "Guest Name", "Amara N. Okonkwo");
+  field(doc, "Check-in", "April 22, 2025");
+  field(doc, "Check-out", "April 26, 2025  (4 nights)");
+  field(doc, "Room Type", "Deluxe River View King");
+  field(doc, "Rate Type", "Advance Purchase — Non-Refundable");
+  field(doc, "Nightly Rate", "$189.00 USD × 4 nights");
+  field(doc, "Total Charged", "$756.00 USD (includes taxes & resort fee)");
+  field(doc, "Payment Method", "Visa ending 4821 — charged at time of booking, March 12, 2025");
+  field(doc, "Cancellation Policy", "NON-REFUNDABLE. Full amount forfeited if cancelled or guest does not arrive.");
+
+  doc.moveDown(0.4);
+  doc.font("Helvetica-Bold").fontSize(9).fillColor("#cc3300")
+    .text("⚠  Advance Purchase rate is fully non-refundable. $756.00 charged and forfeited due to flight cancellation.", { indent: 10 })
+    .moveDown(0.3);
+  doc.fillColor("#000000");
+
+  doc.font("Helvetica").fontSize(9).fillColor("#555555")
+    .text("Issued by: The Riverview Suites Chicago Reservations  |  Conf #RVS-CHI-20250312-49072", { indent: 10 })
+    .moveDown(0.3);
+  doc.fillColor("#000000");
+  hr(doc);
+
+  // ── Summary table ──────────────────────────────────────────────────────────
+  doc.fontSize(11).font("Helvetica-Bold").text("Summary of Non-Refundable Payments Forfeited").moveDown(0.4);
+  doc.font("Helvetica").fontSize(10);
+
+  const rows = [
+    ["Flight — TAW 0482 (Economy Saver)",      "OKONWO-TAW-8821K",          "$801.50"],
+    ["Hotel — Riverview Suites (4 nights)",     "RVS-CHI-20250312-49072",    "$756.00"],
+  ];
+  const colX = [60, 270, 445];
+  doc.font("Helvetica-Bold").fontSize(9);
+  doc.text("Description", colX[0], doc.y, { width: 200 });
+  doc.text("Reference", colX[1], doc.y - doc.currentLineHeight(), { width: 165 });
+  doc.text("Amount", colX[2], doc.y - doc.currentLineHeight(), { width: 90, align: "right" });
+  doc.moveDown(0.3);
+  hr(doc);
+
+  doc.font("Helvetica").fontSize(9);
+  for (const [desc, ref, amt] of rows) {
+    const y = doc.y;
+    doc.text(desc, colX[0], y, { width: 200 });
+    doc.text(ref,  colX[1], y, { width: 165 });
+    doc.text(amt,  colX[2], y, { width: 90, align: "right" });
+    doc.moveDown(0.5);
+  }
+  hr(doc);
+
+  doc.font("Helvetica-Bold").fontSize(10)
+    .text("TOTAL NON-REFUNDABLE LOSSES:", 60, doc.y, { width: 375 })
+    .text("$1,557.50", colX[2], doc.y - doc.currentLineHeight(), { width: 90, align: "right" })
+    .moveDown(1);
+
+  doc.font("Helvetica").fontSize(9).fillColor("#555555")
+    .text("All bookings made in advance at non-refundable rates. Payment confirmation available from card issuer (Visa ****4821).", { align: "center" })
+    .moveDown(0.3)
+    .text("Compiled by: Amara N. Okonkwo  |  Claim Reference: Policy #OKW-TRVL-2019-004", { align: "center" });
+
+  return save(doc, "evidence_04c_booking_confirmations.pdf");
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // POLICY 05 — LIFE (Nakamura)
 // Required: certified death certificate + completed claimant statement + physician statement
@@ -716,6 +822,7 @@ async function evidence_05c_physician_statement() {
   console.log("\nPolicy 04 — Travel (Okonkwo):");
   await evidence_04a_airline_confirmation();
   await evidence_04b_expense_receipts();
+  await evidence_04c_booking_confirmations();
 
   console.log("\nPolicy 05 — Life (Nakamura):");
   await evidence_05a_death_certificate();
@@ -723,7 +830,7 @@ async function evidence_05c_physician_statement() {
   await evidence_05c_physician_statement();
 
   console.log(`
-Done. 11 evidence files saved to test-documents/
+Done. 12 evidence files saved to test-documents/
 
 How to use:
   1. New Claim → Policy + Description
@@ -742,6 +849,7 @@ How to use:
 
   policy_04 → "My outbound flight was cancelled due to a storm. Missed hotel, booked emergency alternatives."
                Attach: evidence_04a_airline_confirmation.pdf  +  evidence_04b_expense_receipts.pdf
+               If asked for original booking confirmations: evidence_04c_booking_confirmations.pdf
 
   policy_05 → "My husband Kenji passed away unexpectedly on March 15, 2025. I am the primary beneficiary."
                Attach: evidence_05a_death_certificate.pdf  +  evidence_05b_claimant_statement.pdf  +  evidence_05c_physician_statement.pdf
