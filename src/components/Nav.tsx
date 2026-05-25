@@ -46,7 +46,7 @@ export function Nav() {
       <div className="container mx-auto px-4 max-w-7xl">
         <div className="flex items-center h-14 gap-8">
           <span className="font-semibold text-gray-900 text-sm tracking-tight shrink-0">
-            InsurTech POC
+            Claimer
           </span>
 
           <div className="flex gap-1 flex-1">

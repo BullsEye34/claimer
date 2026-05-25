@@ -11,8 +11,8 @@ const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 ensureWorkerStarted();
 
 export const metadata: Metadata = {
-  title: "InsurTech POC — Claims & Fraud",
-  description: "AI-powered claims processing and fraud detection",
+  title: "Claimer — AI Claims Processing",
+  description: "AI-powered insurance claims processing and fraud detection",
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

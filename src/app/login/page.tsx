@@ -91,8 +91,8 @@ export default function LoginPage() {
 
         {/* Header */}
         <div className="text-center">
-          <h1 className="text-2xl font-semibold text-gray-900">InsurTech POC</h1>
-          <p className="text-sm text-gray-500 mt-1">AI-powered Claims & Fraud Detection</p>
+          <h1 className="text-2xl font-semibold text-gray-900">Claimer</h1>
+          <p className="text-sm text-gray-500 mt-1">AI-powered Insurance Claims & Fraud Detection</p>
         </div>
 
         <div className="grid md:grid-cols-2 gap-8 items-start">

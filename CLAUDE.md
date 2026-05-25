@@ -1,12 +1,12 @@
 @AGENTS.md
 
-# InsurTech POC — Project Context
+# Claimer — Project Context
 
 ## What this is
-An end-to-end insurance claims processing and fraud detection prototype. Built with Next.js 15 (App Router). The FE and BE live in the same Next.js app — API routes are the backend. A BullMQ worker runs in-process (same Node process as the Next.js server) in dev.
+An end-to-end insurance claims processing and fraud detection prototype named **Claimer**. Built with Next.js 15 (App Router). The FE and BE live in the same Next.js app — API routes are the backend. A BullMQ worker runs in-process (same Node process as the Next.js server) in dev.
 
 ## Stack
-- **Framework**: Next.js 15, App Router, TypeScript, Tailwind CSS
+- **Framework**: Next.js 16, App Router, TypeScript, Tailwind CSS
 - **Database**: PostgreSQL via Prisma 7 (ORM). Prisma 7 no longer accepts `url` in `schema.prisma` — the DB URL is configured in `prisma.config.ts` via `datasource.url`.
 - **Queue**: BullMQ + Redis (worker starts automatically in `src/lib/worker-init.ts`, called from `layout.tsx`)
 - **File storage**: MinIO (S3-compatible). Bucket: `claims`. Files served through the Next.js proxy at `/api/documents/[id]` (browser cannot reach internal Docker hostname `minio:9000` directly)
@@ -32,6 +32,40 @@ npm run dev
 
 `docker compose up` starts everything including the Next.js app (port 3000).
 ⚠ Use `docker compose down` (NOT `down -v`) for normal stops — `-v` wipes named volumes and deletes all data.
+
+## Auth & RBAC
+Cookie-based session auth (`auth-session` HttpOnly cookie, base64-encoded JSON). No library — plain POC implementation.
+
+**Roles and permissions:**
+
+| Role | Claims | Fraud / Analytics | Adjuster Decision | Override AI | Delete Claim | Payout Auth |
+|---|---|---|---|---|---|---|
+| CUSTOMER | Own claims only (policy mode only for new) | ✗ | ✗ | ✗ | ✗ | ✗ |
+| AGENT | All claims | ✓ | ✓ | ✗ | ✗ | ✓ |
+| MANAGER | All claims | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ADMIN | All claims | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+**Key files:**
+- `src/lib/auth.ts` — `getSession()`, `canOverride()`, `canDelete()`, `serializeSession()`
+- `src/proxy.ts` — route-level auth guard (Next.js proxy, Node runtime — `Buffer` available)
+- `src/components/UserContext.tsx` — `UserProvider` + `useUser()` for client components
+- `src/app/login/page.tsx` — login form + demo account cards
+- `src/app/api/auth/login/route.ts` — sets `auth-session` cookie
+- `src/app/api/auth/logout/route.ts` — clears cookie
+
+**Important**: After login, redirect with `window.location.href` (not `router.push()`) so the root layout re-runs on the server and picks up the new session cookie.
+
+**Demo accounts** (seeded via `npm run seed`):
+
+| Username | Password | Role |
+|---|---|---|
+| james.hartwell | demo123 | CUSTOMER |
+| sofia.reyes | demo123 | CUSTOMER |
+| amara.okonkwo | demo123 | CUSTOMER |
+| sarah.chen | demo123 | AGENT |
+| mike.torres | demo123 | AGENT |
+| lisa.park | demo123 | MANAGER |
+| admin | admin123 | ADMIN |
 
 ## LLM Provider System
 All AI calls go through `src/lib/llm/index.ts` — the rest of the app never imports from provider files directly.
@@ -60,17 +94,19 @@ Provider config is stored in the `LLMConfig` table (single row, id = "singleton"
 
 ## Claim Submission Modes
 
-### Mode 1 — Claim Form (Document Upload)
-User uploads a completed claim form (PDF or image). AI extracts all structured data automatically — claimant name, email, phone, claim type, incident date, amount. No manual fields required.
+### Mode 1 — Claim Form (Document Upload) — Staff only
+Staff uploads a completed claim form (PDF or image). AI extracts all structured data automatically — claimant name, email, phone, claim type, incident date, amount. No manual fields required.
 
 **Placeholder claimant pattern**: On submission, a placeholder claimant (`pending-<uuid>@placeholder.internal`) is created immediately. The worker extracts the real email from the PDF and either updates the placeholder or re-links the claim to an existing claimant (enabling repeat-claimant fraud detection).
 
-### Mode 2 — Policy + Description (AI-Assisted Review)
+### Mode 2 — Policy + Description (AI-Assisted Review) — All users
 User uploads their insurance policy PDF and describes the incident in a text field. The AI reads the policy, checks for mandatory evidence requirements, and either:
 - Asks for a specific missing document (`AWAITING_INFO` status) — up to 1 question before forcing a final decision
 - Issues a full fraud assessment once sufficient evidence is provided
 
 **Critical prompt rule**: The AI must ask for required documents (QUESTION) rather than flagging for missing evidence. The prompt explicitly forbids issuing an ASSESSMENT when mandatory documents are absent.
+
+Customers are locked to Mode 2 only — the mode toggle is hidden for CUSTOMER role.
 
 ## Claim Analysis Pipeline
 
@@ -81,9 +117,9 @@ User uploads their insurance policy PDF and describes the incident in a text fie
 3. Update claim + merge/reassign claimant by extracted email
 4. runRuleEngine() — 4 rules (repeat claimant, amount outlier, duplicate date, new claimant high amount)
 5. Write FraudFlag rows
-6. AI: scoreFraud() — reasoning over rule flags → score 0-100 + recommendation
-7. AI: estimatePayout() — only if fraudScore < 70
-8. Set final status: APPROVED / FLAGGED / REJECTED
+6. AI: scoreFraud() — reasoning over rule flags → score 0-100 + recommendation (APPROVE|REVIEW|FLAG|REJECT)
+7. AI: estimatePayout() — only if recommendation is APPROVE or REVIEW
+8. Set final status: APPROVED / PENDING_REVIEW / FLAGGED / REJECTED
 9. buildFraudEdges() — links related claims for the network graph
 ```
 
@@ -100,29 +136,47 @@ User uploads their insurance policy PDF and describes the incident in a text fie
 Worker: `src/lib/queue.ts`. Started in: `src/lib/worker-init.ts`.
 
 Reply endpoint (`POST /api/claims/[id]/reply`): saves user message + optional file, resets status to PENDING, re-queues for analysis.
+**Reply is allowed when**: `AWAITING_INFO` | `PENDING_REVIEW` | (`FLAGGED` or `REJECTED` and `isPolicyClaim`)
+
+## Claim Status Flow
+
+```
+PENDING → ANALYZING → APPROVED       (low risk, payout estimate set)
+                    → PENDING_REVIEW  (borderline score 35–64, awaits human adjuster)
+                    → FLAGGED         (high risk 65–80)
+                    → REJECTED        (very high risk 81–100)
+                    → AWAITING_INFO   (policy claims: AI needs more evidence)
+```
+
+**Payout authorization**: APPROVED claims have a `payoutApproved` boolean. Staff must explicitly click "Authorize Payout" before the payout is considered confirmed. Customers see "Approved — payout pending" vs "Approved — payout authorized" in the list and detail views.
+
+**AI fraud score thresholds**: 0–34 → APPROVE · 35–64 → REVIEW (PENDING_REVIEW) · 65–80 → FLAG · 81–100 → REJECT
 
 ## Key Files
 | File | Purpose |
 |---|---|
 | `prisma/schema.prisma` | Data models — see Data Model section below |
 | `prisma.config.ts` | Prisma 7 config — DB URL goes here, not in schema |
-| `prisma/seed.ts` | Idempotent seed — uploads test PDFs to MinIO, creates claims |
+| `prisma/seed.ts` | Idempotent seed — uploads test PDFs to MinIO, creates demo users + claims |
+| `src/lib/auth.ts` | Cookie session helpers, role permission functions |
+| `src/proxy.ts` | Next.js proxy (auth guard, replaces deprecated `middleware.ts`) |
 | `src/lib/fraud-engine.ts` | Rule-based fraud flags + graph edge builder |
 | `src/lib/minio.ts` | File upload + download helpers, auto-creates bucket |
 | `src/lib/queue.ts` | BullMQ worker — both standard and policy pipelines |
+| `src/components/UserContext.tsx` | React context for passing auth user server → client |
 | `src/components/FraudGraph.tsx` | React Flow graph, fetches `/api/fraud/network` |
-| `src/components/Nav.tsx` | Top nav — Dashboard, Claims, Fraud, Settings |
+| `src/components/Nav.tsx` | Top nav — role-aware links, user badge, sign out |
 | `src/app/settings/page.tsx` | LLM provider switcher UI with Test Connection |
-| `src/app/claims/new/page.tsx` | Two-mode claim submission form |
-| `src/app/claims/[id]/page.tsx` | Claim detail — conversation thread, fraud assessment, override/delete UI |
+| `src/app/claims/new/page.tsx` | Two-mode claim submission (Mode 2 only for customers) |
+| `src/app/claims/[id]/page.tsx` | Claim detail — conversation thread, fraud assessment, payout auth, override/delete UI |
 
 ## API Routes
 ```
 POST   /api/claims                    create claim + enqueue analysis job
-GET    /api/claims?status=&type=      list claims
+GET    /api/claims?status=&type=      list claims (customers see own claims only)
 GET    /api/claims/[id]               claim detail with edges, flags, documents, messages
-PATCH  /api/claims/[id]               update status (adjuster decision or override)
-DELETE /api/claims/[id]               delete claim + all related records (transaction)
+PATCH  /api/claims/[id]               update status / override / authorize payout
+DELETE /api/claims/[id]               delete claim + all related records (Manager/Admin only)
 POST   /api/claims/[id]/analyze       re-trigger analysis (clears old flags/edges first)
 POST   /api/claims/[id]/reply         save user reply + optional file, re-queue for analysis
 GET    /api/documents/[id]            MinIO proxy — serves files inline (Content-Disposition: inline)
@@ -131,35 +185,47 @@ GET    /api/fraud/queue               flagged/analyzing claims ordered by risk
 GET    /api/settings                  current LLM config (apiKey masked)
 PUT    /api/settings                  save LLM config
 POST   /api/settings/test-connection  ping provider and return available models
+POST   /api/auth/login                authenticate + set session cookie
+POST   /api/auth/logout               clear session cookie
 ```
 
 ## Data Model Summary
 ```
+User → Claim (many, "SubmittedBy")
 Claimant → Claim (many) → ClaimDocument (many)
                         → FraudFlag (many)
                         → FraudEdge (source or target)
                         → ClaimMessage (many, onDelete: Cascade)
+                        → AuditLog (many)
 LLMConfig (singleton row, id = "singleton")
 ```
 
-**Claim statuses**: `PENDING` → `ANALYZING` → `APPROVED | FLAGGED | REJECTED | AWAITING_INFO`
+**Claim statuses**: `PENDING` → `ANALYZING` → `APPROVED | PENDING_REVIEW | FLAGGED | REJECTED | AWAITING_INFO`
 **ClaimMessage roles**: `USER | ASSISTANT`
 **`isPolicyClaim: Boolean`** — distinguishes Mode 1 vs Mode 2 claims
+**Payout fields**: `payoutApproved: Boolean`, `payoutApprovedAt: DateTime?`, `payoutApprovedBy: String?`
+**User roles**: `CUSTOMER | AGENT | MANAGER | ADMIN`
 
 ## Claim Detail Page Features
 - Conversation thread (policy claims only) — USER messages in gray, ASSISTANT in purple; "Thinking…" spinner while ANALYZING
-- Reply form shown only when `AWAITING_INFO`
+- Reply form shown for: `AWAITING_INFO` (policy), `PENDING_REVIEW` (all), `FLAGGED`/`REJECTED` (policy only)
+- Non-policy claims in `PENDING_REVIEW` show a standalone reply form outside the conversation thread
 - PDFs rendered inline via `<iframe src="/api/documents/[id]">` (700px); images via `<img>`
-- **Status override** (terminal statuses only): small `override AI decision` link → friction modal requiring: new status selection + 40-char minimum justification + adjuster confirmation checkbox
-- **Delete claim**: small `Delete this claim` link → inline red confirmation bar → `DELETE /api/claims/[id]`
+- **Adjuster Decision panel**: shown for `PENDING_REVIEW`, `FLAGGED`, `ANALYZING` — Approve / Flag / Reject buttons
+- **Payout authorization**: staff see "Authorize Payout" button for APPROVED + !payoutApproved
+- **Status override** (Manager/Admin, terminal statuses only): friction modal requiring: new status + 40-char justification + adjuster checkbox
+- **Delete claim** (Manager/Admin only): inline red confirmation bar → `DELETE /api/claims/[id]`
+- **AI Co-pilot**: staff-only streaming Q&A panel about the claim
+- **Audit trail**: hidden from customers; actor badge handles AI / SYSTEM / named adjuster
 
 ## Conventions
 - Server components fetch directly from Prisma. Client components use `fetch()` to API routes.
 - No `"use client"` in lib files — all lib is server-only.
-- Claim detail page polls every 3s while status is PENDING or ANALYZING.
-- `src/lib/utils.ts` has shared helpers: `formatCurrency`, `fraudScoreBg`, `statusColor`.
+- Claim detail page polls every 3s while status is `PENDING` or `ANALYZING`.
+- `src/lib/utils.ts` has shared helpers: `formatCurrency`, `fraudScoreBg`, `statusColor`, `claimStatusLabel`.
 - Fraud score color thresholds: < 30 green, 30–60 yellow, > 60 red.
-- `statusColor` map includes `AWAITING_INFO: "bg-purple-100 text-purple-700"`.
+- `statusColor` covers: `PENDING_REVIEW: "bg-orange-100 text-orange-800"`, `AWAITING_INFO: "bg-purple-100 text-purple-700"`.
+- Claims list uses `claimStatusLabel(status, payoutApproved)` for human-readable status badges.
 
 ## Environment Variables
 ```
@@ -225,4 +291,4 @@ Pre-generated PDFs in `test-documents/`. Regenerate scripts:
 1. New Claim → Policy + Description → upload policy PDF + write description → Submit
 2. AI reads policy, identifies missing mandatory documents → status becomes `AWAITING_INFO`
 3. Reply to the AI's question, attach the matching evidence PDF → Send Reply
-4. AI re-analyzes with the evidence → final APPROVED/FLAGGED/REJECTED
+4. AI re-analyzes with the evidence → final APPROVED / PENDING_REVIEW / FLAGGED / REJECTED
