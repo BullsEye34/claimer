@@ -12,6 +12,12 @@ import {
   estimatePayoutOpenAICompat,
   assessPolicyClaimOpenAICompat,
 } from "./openai-compat";
+import {
+  extractClaimDataGemini,
+  scoreFraudGemini,
+  estimatePayoutGemini,
+  assessPolicyClaimGemini,
+} from "./gemini";
 import { ClaimExtractionResult, FraudScoreResult, PayoutResult, PolicyAssessmentResult } from "./types";
 
 export type { ClaimExtractionResult, FraudScoreResult, PayoutResult, PolicyAssessmentResult };
@@ -23,10 +29,8 @@ export async function extractClaimData(
   mimeType: string
 ): Promise<ClaimExtractionResult> {
   const config = await getLLMConfig();
-
-  if (config.provider === Provider.CLAUDE) {
-    return extractClaimDataAnthropic(config, imageBase64, mimeType);
-  }
+  if (config.provider === Provider.CLAUDE) return extractClaimDataAnthropic(config, imageBase64, mimeType);
+  if (config.provider === Provider.GEMINI) return extractClaimDataGemini(config, imageBase64, mimeType);
   return extractClaimDataOpenAICompat(config, imageBase64, mimeType);
 }
 
@@ -35,10 +39,8 @@ export async function scoreFraud(
   flags: string[]
 ): Promise<FraudScoreResult> {
   const config = await getLLMConfig();
-
-  if (config.provider === Provider.CLAUDE) {
-    return scoreFraudAnthropic(config, claimSummary, flags);
-  }
+  if (config.provider === Provider.CLAUDE) return scoreFraudAnthropic(config, claimSummary, flags);
+  if (config.provider === Provider.GEMINI) return scoreFraudGemini(config, claimSummary, flags);
   return scoreFraudOpenAICompat(config, claimSummary, flags);
 }
 
@@ -50,17 +52,14 @@ export async function assessPolicyClaim(
   additionalDocTexts: string[]
 ): Promise<PolicyAssessmentResult> {
   const config = await getLLMConfig();
-  if (config.provider === Provider.CLAUDE) {
-    return assessPolicyClaimAnthropic(config, policyBase64, policyMimeType, userDescription, conversationTurn, additionalDocTexts);
-  }
+  if (config.provider === Provider.CLAUDE) return assessPolicyClaimAnthropic(config, policyBase64, policyMimeType, userDescription, conversationTurn, additionalDocTexts);
+  if (config.provider === Provider.GEMINI) return assessPolicyClaimGemini(config, policyBase64, policyMimeType, userDescription, conversationTurn, additionalDocTexts);
   return assessPolicyClaimOpenAICompat(config, policyBase64, policyMimeType, userDescription, conversationTurn, additionalDocTexts);
 }
 
 export async function estimatePayout(claimSummary: string): Promise<PayoutResult> {
   const config = await getLLMConfig();
-
-  if (config.provider === Provider.CLAUDE) {
-    return estimatePayoutAnthropic(config, claimSummary);
-  }
+  if (config.provider === Provider.CLAUDE) return estimatePayoutAnthropic(config, claimSummary);
+  if (config.provider === Provider.GEMINI) return estimatePayoutGemini(config, claimSummary);
   return estimatePayoutOpenAICompat(config, claimSummary);
 }

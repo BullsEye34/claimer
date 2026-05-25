@@ -4,6 +4,7 @@ import { prisma } from "./prisma";
 import { runRuleEngine, buildFraudEdges } from "./fraud-engine";
 import { extractClaimData, scoreFraud, estimatePayout, assessPolicyClaim } from "./llm";
 import { downloadFile as minioDownload } from "./minio";
+import { writeAudit } from "./audit";
 import { ClaimStatus, ClaimType, FlagSeverity, MessageRole } from "@prisma/client";
 
 const VALID_CLAIM_TYPES = new Set(Object.values(ClaimType));
@@ -22,13 +23,16 @@ export function startWorker() {
 
       const claimMeta = await prisma.claim.findUnique({
         where: { id: claimId },
-        select: { isPolicyClaim: true },
+        select: { isPolicyClaim: true, status: true },
       });
+
+      const prevStatus = claimMeta?.status;
 
       await prisma.claim.update({
         where: { id: claimId },
         data: { status: ClaimStatus.ANALYZING, fraudReasoning: null },
       });
+      await writeAudit({ claimId, actor: "SYSTEM", action: "STATUS_CHANGE", fromStatus: prevStatus, toStatus: "ANALYZING" });
 
       // ── Policy-based claim pipeline ──────────────────────────────────────────
       if (claimMeta?.isPolicyClaim) {
@@ -80,7 +84,12 @@ export function startWorker() {
             where: { id: claimId },
             data: { status: ClaimStatus.AWAITING_INFO },
           });
-          return; // Stop here — user must reply before we continue
+          await writeAudit({
+            claimId, actor: "AI", action: "AWAITING_EVIDENCE",
+            fromStatus: "ANALYZING", toStatus: "AWAITING_INFO",
+            note: `AI asked: "${assessment.question}"`,
+          });
+          return;
         }
 
         // Full assessment received — update claim fields
@@ -149,12 +158,32 @@ export function startWorker() {
           },
         });
 
+        // Save the AI assessment as a conversation message for FLAGGED/REJECTED claims.
+        // This enables the claimant to reply with additional information, and ensures
+        // the turn counter (assistantTurns) is >= 1 so the next analysis goes straight
+        // to ASSESSMENT rather than asking another question.
+        if (finalStatus === ClaimStatus.FLAGGED || finalStatus === ClaimStatus.REJECTED) {
+          const statusLabel = finalStatus === ClaimStatus.FLAGGED ? "⚠️ Flagged for review" : "❌ Rejected";
+          await prisma.claimMessage.create({
+            data: {
+              claimId,
+              role: MessageRole.ASSISTANT,
+              content: `${statusLabel}\n\n${assessment.reasoning ?? "No further details available."}\n\nIf you have additional information or supporting documents that address this decision, you can submit them below.`,
+            },
+          });
+        }
+
+        await writeAudit({
+          claimId, actor: "AI", action: "AI_ASSESSMENT",
+          fromStatus: "ANALYZING", toStatus: finalStatus,
+          note: `Fraud score: ${assessment.fraudScore}/100. ${assessment.reasoning}`,
+        });
+
         await buildFraudEdges(claimId);
-        return; // Policy pipeline complete
+        return;
       }
 
       // ── Standard claim pipeline ──────────────────────────────────────────────
-      // Step 1: Download the document via MinIO SDK (no HTTP/bucket-policy needed)
       const doc = await prisma.claimDocument.findFirst({ where: { claimId } });
 
       if (doc) {
@@ -163,7 +192,6 @@ export function startWorker() {
 
         const extracted = await extractClaimData(base64, mimeType);
 
-        // Update claim fields from extraction
         await prisma.claim.update({
           where: { id: claimId },
           data: {
@@ -177,9 +205,6 @@ export function startWorker() {
           },
         });
 
-        // Update claimant with contact details extracted from the document.
-        // If the extracted email matches an existing claimant (e.g. a repeat filer),
-        // reassign this claim to them and remove the placeholder row.
         const { claimantId } = (await prisma.claim.findUnique({
           where: { id: claimId },
           select: { claimantId: true },
@@ -189,13 +214,10 @@ export function startWorker() {
 
         if (extractedEmail) {
           const existing = await prisma.claimant.findUnique({ where: { email: extractedEmail } });
-
           if (existing && existing.id !== claimantId) {
-            // Known claimant — reassign claim and drop the placeholder
             await prisma.claim.update({ where: { id: claimId }, data: { claimantId: existing.id } });
             await prisma.claimant.delete({ where: { id: claimantId } });
           } else {
-            // New claimant — fill in the placeholder with real data
             await prisma.claimant.update({
               where: { id: claimantId },
               data: {
@@ -206,7 +228,6 @@ export function startWorker() {
             });
           }
         } else if (extracted.claimantName) {
-          // No email in doc — at least fix the name
           await prisma.claimant.update({
             where: { id: claimantId },
             data: {
@@ -215,22 +236,18 @@ export function startWorker() {
             },
           });
         }
+        await writeAudit({ claimId, actor: "AI", action: "DATA_EXTRACTED", note: `Claimant: ${extracted.claimantName ?? "unknown"}, Amount: $${extracted.amountRequested ?? 0}` });
       }
 
-      // Step 2: Rule engine
+      // Rule engine
       const ruleFlags = await runRuleEngine(claimId);
-
       if (ruleFlags.length > 0) {
         await prisma.fraudFlag.createMany({
-          data: ruleFlags.map((f) => ({
-            claimId,
-            reason: f.reason,
-            severity: f.severity as FlagSeverity,
-          })),
+          data: ruleFlags.map((f) => ({ claimId, reason: f.reason, severity: f.severity as FlagSeverity })),
         });
       }
 
-      // Step 3: AI fraud scoring
+      // AI fraud scoring
       const claim = await prisma.claim.findUnique({
         where: { id: claimId },
         include: { claimant: true },
@@ -245,13 +262,11 @@ export function startWorker() {
 
       const fraudResult = await scoreFraud(claimSummary, ruleFlags.map((f) => f.reason));
 
-      // Step 4: Payout estimate (only if not high risk)
       let payoutResult = null;
       if (fraudResult.score < 70) {
         payoutResult = await estimatePayout(claimSummary);
       }
 
-      // Step 5: Final status
       const finalStatus =
         fraudResult.recommendation === "APPROVE"
           ? ClaimStatus.APPROVED
@@ -268,8 +283,12 @@ export function startWorker() {
           payoutEstimate: payoutResult?.estimate ?? null,
         },
       });
+      await writeAudit({
+        claimId, actor: "AI", action: "AI_ASSESSMENT",
+        fromStatus: "ANALYZING", toStatus: finalStatus,
+        note: `Fraud score: ${fraudResult.score}/100. ${fraudResult.reasoning}`,
+      });
 
-      // Step 6: Build fraud graph edges
       await buildFraudEdges(claimId);
     },
     { connection }
@@ -281,12 +300,9 @@ export function startWorker() {
       const message = err instanceof Error ? err.message : String(err);
       await prisma.claim.update({
         where: { id: job.data.claimId },
-        data: {
-          status: ClaimStatus.FLAGGED,
-          // Store the error so the UI can show it instead of a generic message
-          fraudReasoning: `Analysis failed: ${message}`,
-        },
+        data: { status: ClaimStatus.FLAGGED, fraudReasoning: `Analysis failed: ${message}` },
       });
+      await writeAudit({ claimId: job.data.claimId, actor: "SYSTEM", action: "PIPELINE_ERROR", note: message });
     }
   });
 

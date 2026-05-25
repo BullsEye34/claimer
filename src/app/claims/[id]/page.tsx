@@ -148,6 +148,16 @@ interface ClaimMessage {
   createdAt: string;
 }
 
+interface AuditLog {
+  id: string;
+  actor: string;
+  action: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
 interface Claim {
   id: string;
   type: string;
@@ -165,6 +175,7 @@ interface Claim {
   documents: { id: string; fileName: string; fileUrl: string; fileType: string }[];
   fraudFlags: { id: string; reason: string; severity: string }[];
   messages: ClaimMessage[];
+  auditLogs: AuditLog[];
 }
 
 const severityColor: Record<string, string> = {
@@ -186,6 +197,13 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
   const [showOverride, setShowOverride] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotQuestion, setCopilotQuestion] = useState("");
+  const [copilotHistory, setCopilotHistory] = useState<{ q: string; a: string }[]>([]);
+  const [copilotLoading, setCopilotLoading] = useState(false);
+  const [copilotHistoryLoaded, setCopilotHistoryLoaded] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
   const statusRef = useRef<string | null>(null);
   const replyFileRef = useRef<HTMLInputElement>(null);
 
@@ -241,6 +259,71 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
     });
     await fetchClaim();
     setShowOverride(false);
+  }
+
+  async function askCopilot(e: React.FormEvent) {
+    e.preventDefault();
+    if (!copilotQuestion.trim() || copilotLoading) return;
+    const q = copilotQuestion.trim();
+    setCopilotLoading(true);
+    setCopilotQuestion("");
+
+    // Add a blank entry immediately — we'll fill it token by token
+    setCopilotHistory((h) => [...h, { q, a: "" }]);
+
+    try {
+      const res = await fetch(`/api/claims/${id}/copilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: q }),
+      });
+
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        setCopilotHistory((h) => {
+          const updated = [...h];
+          updated[updated.length - 1] = { q, a: data.error ?? "Request failed." };
+          return updated;
+        });
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        setCopilotHistory((h) => {
+          const updated = [...h];
+          updated[updated.length - 1] = {
+            q,
+            a: updated[updated.length - 1].a + chunk,
+          };
+          return updated;
+        });
+      }
+    } finally {
+      setCopilotLoading(false);
+    }
+  }
+
+  async function loadCopilotHistory() {
+    if (copilotHistoryLoaded) return;
+    const res = await fetch(`/api/claims/${id}/copilot`);
+    if (res.ok) {
+      const data = await res.json();
+      setCopilotHistory(data.history ?? []);
+    }
+    setCopilotHistoryLoaded(true);
+  }
+
+  async function clearCopilotHistory() {
+    setClearingHistory(true);
+    await fetch(`/api/claims/${id}/copilot`, { method: "DELETE" });
+    setCopilotHistory([]);
+    setClearingHistory(false);
   }
 
   async function sendReply(e: React.FormEvent) {
@@ -301,7 +384,7 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
               </button>
             )}
           </div>
-          {!claim.isPolicyClaim && (
+          {claim.status !== "AWAITING_INFO" && (
             <button
               onClick={reanalyze}
               disabled={reanalyzing || claim.status === "ANALYZING"}
@@ -358,10 +441,12 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             )}
           </div>
 
-          {/* Reply form — only shown when waiting for user input */}
-          {claim.status === "AWAITING_INFO" && (
+          {/* Reply form — shown when AI is waiting for info, or when flagged/rejected and claimant wants to appeal */}
+          {(claim.status === "AWAITING_INFO" || ((claim.status === "FLAGGED" || claim.status === "REJECTED") && claim.isPolicyClaim)) && (
             <form onSubmit={sendReply} className="space-y-3 pt-2 border-t border-gray-100">
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Your reply</p>
+              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+                {claim.status === "AWAITING_INFO" ? "Your reply" : "Provide additional information"}
+              </p>
               <textarea
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
@@ -495,38 +580,61 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
 
       {/* Documents */}
       {claim.documents.length > 0 && (
-        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <h2 className="font-medium text-gray-900">Documents</h2>
-          {claim.documents.map((doc) => (
-            <div key={doc.id} className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-gray-500">📄 {doc.fileName}</span>
-                <a
-                  href={`/api/documents/${doc.id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-blue-600 hover:underline"
-                >
-                  Open in new tab ↗
-                </a>
+        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-2">
+          <h2 className="font-medium text-gray-900 mb-3">
+            Documents
+            <span className="text-xs font-normal text-gray-400 ml-2">{claim.documents.length} file{claim.documents.length !== 1 ? "s" : ""}</span>
+          </h2>
+          {claim.documents.map((doc) => {
+            const isPdf = doc.fileType === "application/pdf";
+            const isExpanded = expandedDocId === doc.id;
+            return (
+              <div key={doc.id} className="border border-gray-200 rounded-xl overflow-hidden">
+                {/* Thumbnail row — always visible */}
+                <div className="flex items-center gap-3 px-4 py-3 bg-gray-50 hover:bg-gray-100 transition-colors">
+                  <span className="text-2xl shrink-0">{isPdf ? "📄" : "🖼️"}</span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-gray-800 truncate">{doc.fileName}</p>
+                    <p className="text-xs text-gray-400">{isPdf ? "PDF document" : "Image"}</p>
+                  </div>
+                  <a
+                    href={`/api/documents/${doc.id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-xs text-blue-500 hover:underline shrink-0 px-2"
+                  >
+                    ↗
+                  </a>
+                  <button
+                    onClick={() => setExpandedDocId(isExpanded ? null : doc.id)}
+                    className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-600 transition-colors shrink-0"
+                  >
+                    {isExpanded ? "Collapse ▲" : "View ▼"}
+                  </button>
+                </div>
+
+                {/* Expanded viewer */}
+                {isExpanded && (
+                  isPdf ? (
+                    <iframe
+                      src={`/api/documents/${doc.id}`}
+                      title={doc.fileName}
+                      className="w-full border-t border-gray-200"
+                      style={{ height: "700px" }}
+                    />
+                  ) : (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={`/api/documents/${doc.id}`}
+                      alt={doc.fileName}
+                      className="w-full border-t border-gray-200 object-contain max-h-[700px]"
+                    />
+                  )
+                )}
               </div>
-              {doc.fileType === "application/pdf" ? (
-                <iframe
-                  src={`/api/documents/${doc.id}`}
-                  title={doc.fileName}
-                  className="w-full rounded-lg border border-gray-200"
-                  style={{ height: "700px" }}
-                />
-              ) : (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={`/api/documents/${doc.id}`}
-                  alt={doc.fileName}
-                  className="w-full rounded-lg border border-gray-200 object-contain max-h-[700px]"
-                />
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -549,6 +657,144 @@ export default function ClaimDetailPage({ params }: { params: Promise<{ id: stri
             >
               Reject
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* AI Co-pilot */}
+      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+        <button
+          onClick={() => {
+            const opening = !copilotOpen;
+            setCopilotOpen(opening);
+            if (opening) loadCopilotHistory();
+          }}
+          className="w-full flex items-center justify-between px-5 py-4 hover:bg-gray-50 transition-colors"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="text-lg">✨</span>
+            <div className="text-left">
+              <p className="font-medium text-gray-900 text-sm">AI Claims Co-pilot</p>
+              <p className="text-xs text-gray-400">Ask anything about this claim — flags, risk, patterns, missing evidence</p>
+            </div>
+          </div>
+          <span className="text-gray-400 text-sm">{copilotOpen ? "▲" : "▼"}</span>
+        </button>
+
+        {copilotOpen && (
+          <div className="border-t border-gray-100 p-5 space-y-4">
+            {/* Suggested questions — only when no history at all */}
+            {copilotHistory.length === 0 && !copilotLoading && (
+              <div className="flex flex-wrap gap-2">
+                {[
+                  "Why was this claim flagged?",
+                  "Is this pattern consistent with fraud?",
+                  "What evidence is still missing?",
+                  "How does this compare to similar claims?",
+                  "What should the adjuster look for?",
+                ].map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => setCopilotQuestion(q)}
+                    className="text-xs px-3 py-1.5 rounded-full border border-gray-200 text-gray-600 hover:border-gray-400 hover:text-gray-900 transition-colors"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Conversation history */}
+            {copilotHistory.length > 0 && (
+              <div className="space-y-4 max-h-96 overflow-y-auto pr-1">
+                {copilotHistory.map((entry, i) => (
+                  <div key={i} className="space-y-2">
+                    <div className="flex gap-2">
+                      <span className="text-xs font-semibold text-gray-500 shrink-0 mt-0.5">You</span>
+                      <p className="text-sm text-gray-800 bg-gray-100 rounded-lg px-3 py-2 flex-1">{entry.q}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <span className="text-xs font-semibold text-purple-600 shrink-0 mt-0.5">AI</span>
+                      <p className="text-sm text-gray-800 bg-purple-50 border border-purple-100 rounded-lg px-3 py-2 flex-1 leading-relaxed whitespace-pre-wrap">
+                        {entry.a || (copilotLoading && i === copilotHistory.length - 1 ? "" : "—")}
+                        {copilotLoading && i === copilotHistory.length - 1 && (
+                          <span className="inline-block animate-pulse text-purple-400 ml-0.5">▋</span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Input + clear */}
+            <form onSubmit={askCopilot} className="flex gap-2">
+              <input
+                value={copilotQuestion}
+                onChange={(e) => setCopilotQuestion(e.target.value)}
+                placeholder="Ask about this claim…"
+                className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
+                disabled={copilotLoading}
+              />
+              {copilotHistory.length > 0 && !copilotLoading && (
+                <button
+                  type="button"
+                  onClick={clearCopilotHistory}
+                  disabled={clearingHistory}
+                  title="Erase conversation history"
+                  className="px-3 py-2 text-xs text-gray-400 border border-gray-300 rounded-lg hover:text-red-500 hover:border-red-300 disabled:opacity-40 transition-colors"
+                >
+                  {clearingHistory ? "…" : "Clear"}
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={copilotLoading || !copilotQuestion.trim()}
+                className="px-4 py-2 bg-purple-600 text-white text-sm font-medium rounded-lg hover:bg-purple-700 disabled:opacity-40 transition-colors"
+              >
+                Ask
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+
+      {/* Audit Log */}
+      {claim.auditLogs.length > 0 && (
+        <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
+          <h2 className="font-medium text-gray-900">Audit Trail</h2>
+          <div className="relative">
+            <div className="absolute left-3 top-0 bottom-0 w-px bg-gray-100" />
+            <div className="space-y-4 pl-8">
+              {claim.auditLogs.map((log) => (
+                <div key={log.id} className="relative">
+                  <div className={`absolute -left-5 top-1 w-2.5 h-2.5 rounded-full border-2 border-white ${
+                    log.actor === "AI" ? "bg-purple-400"
+                    : log.actor === "ADJUSTER" ? "bg-blue-400"
+                    : "bg-gray-300"
+                  }`} />
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wide ${
+                        log.actor === "AI" ? "bg-purple-100 text-purple-700"
+                        : log.actor === "ADJUSTER" ? "bg-blue-100 text-blue-700"
+                        : "bg-gray-100 text-gray-600"
+                      }`}>{log.actor}</span>
+                      <span className="text-xs font-medium text-gray-700">{log.action.replace(/_/g, " ")}</span>
+                      {log.fromStatus && log.toStatus && (
+                        <span className="text-xs text-gray-400">{log.fromStatus} → {log.toStatus}</span>
+                      )}
+                      <span className="text-xs text-gray-400 ml-auto">
+                        {new Date(log.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                    {log.note && (
+                      <p className="text-xs text-gray-500 mt-1 leading-relaxed line-clamp-2">{log.note}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

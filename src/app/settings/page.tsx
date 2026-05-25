@@ -20,6 +20,15 @@ const PROVIDERS = [
     isLocal: false,
   },
   {
+    value: "GEMINI",
+    label: "Gemini (Google)",
+    hint: "Cloud API. Requires a Google AI API key from aistudio.google.com.",
+    baseUrl: null,
+    defaultModel: "gemini-2.0-flash",
+    needsKey: true,
+    isLocal: false,
+  },
+  {
     value: "OLLAMA",
     label: "Ollama",
     hint: "Run locally: ollama serve. Pull a vision model: ollama pull llama3.2-vision",
@@ -196,8 +205,8 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        {/* Base URL (not for Claude) */}
-        {current.value !== "CLAUDE" && (
+        {/* Base URL (not for Claude or Gemini — both are cloud APIs) */}
+        {current.value !== "CLAUDE" && current.value !== "GEMINI" && (
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="block text-sm font-medium text-gray-700">Base URL</label>
@@ -239,14 +248,19 @@ export default function SettingsPage() {
               Available: claude-opus-4-7, claude-sonnet-4-6, claude-haiku-4-5-20251001
             </p>
           )}
+          {current.value === "GEMINI" && (
+            <p className="text-xs text-gray-400 mt-1">
+              Recommended: gemini-2.0-flash (fast, multimodal) · gemini-2.5-pro (most capable) · gemini-1.5-flash
+            </p>
+          )}
         </div>
 
         {/* API key */}
-        {(current.value === "CLAUDE" || current.value === "CUSTOM") && (
+        {(current.value === "CLAUDE" || current.value === "GEMINI" || current.value === "CUSTOM") && (
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               API Key
-              {current.value !== "CLAUDE" && (
+              {current.value === "CUSTOM" && (
                 <span className="text-gray-400 font-normal ml-1">(optional)</span>
               )}
             </label>
@@ -255,8 +269,22 @@ export default function SettingsPage() {
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-900 font-mono"
-              placeholder={apiKey === "***set***" ? "Key saved — enter new key to change" : "sk-ant-…"}
+              placeholder={
+                apiKey === "***set***"
+                  ? "Key saved — enter new key to change"
+                  : current.value === "GEMINI"
+                  ? "AIza…"
+                  : "sk-ant-…"
+              }
             />
+            {current.value === "GEMINI" && (
+              <p className="text-xs text-gray-400 mt-1">
+                Get a free key at{" "}
+                <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="underline hover:text-gray-600">
+                  aistudio.google.com/apikey
+                </a>
+              </p>
+            )}
           </div>
         )}
 

@@ -36,6 +36,8 @@ model Claim {
   messages        ClaimMessage[]
   sourceEdges     FraudEdge[]     @relation("SourceClaim")
   targetEdges     FraudEdge[]     @relation("TargetClaim")
+  auditLogs        AuditLog[]
+  copilotMessages  CopilotMessage[]
 }
 
 model ClaimMessage {
@@ -78,6 +80,27 @@ model FraudEdge {
   createdAt     DateTime @default(now())
 }
 
+model AuditLog {
+  id         String    @id @default(cuid())
+  claimId    String
+  claim      Claim     @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  actor      String    // "AI", "ADJUSTER", "SYSTEM"
+  action     String    // e.g. "STATUS_CHANGE", "OVERRIDE", "AI_ASSESSMENT", "REPLY_RECEIVED"
+  fromStatus String?
+  toStatus   String?
+  note       String?
+  createdAt  DateTime  @default(now())
+}
+
+model CopilotMessage {
+  id        String   @id @default(cuid())
+  claimId   String
+  claim     Claim    @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  role      String   // "USER" | "AI"
+  content   String
+  createdAt DateTime @default(now())
+}
+
 model LLMConfig {
   id        String   @id @default("singleton")
   provider  Provider @default(CLAUDE)
@@ -117,6 +140,7 @@ enum FlagSeverity {
 
 enum Provider {
   CLAUDE
+  GEMINI
   OLLAMA
   LM_STUDIO
   MLX

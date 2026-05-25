@@ -112,13 +112,29 @@ export async function assessPolicyClaimOpenAICompat(
 
   const prompt = `The following text was extracted from the claimant's insurance policy document:\n\n<policy>\n${policyText}\n</policy>\n\n${buildPolicyAssessmentPrompt(userDescription, conversationTurn, additionalContext)}`;
 
+  // On first contact with no evidence, inject a partial assistant message to force
+  // QUESTION output. OpenAI-compat servers (MLX, Ollama, LM Studio) support this
+  // the same way Anthropic does — the model continues from the injected prefix.
+  const noEvidence = additionalDocTexts.length === 0;
+  const prefill = conversationTurn === 0 && noEvidence
+    ? '{"type":"QUESTION","question":"'
+    : null;
+
+  const messages: OpenAI.ChatCompletionMessageParam[] = [
+    { role: "user", content: prompt },
+  ];
+  if (prefill) {
+    messages.push({ role: "assistant", content: prefill });
+  }
+
   const response = await client.chat.completions.create({
     model: config.model,
-    max_tokens: 1024,
-    messages: [{ role: "user", content: prompt }],
+    max_tokens: 2048,
+    messages,
   });
 
-  const text = response.choices[0]?.message?.content ?? "";
+  const responseText = response.choices[0]?.message?.content ?? "";
+  const text = prefill ? prefill + responseText : responseText;
   return parsePolicyAssessmentJSON(text);
 }
 

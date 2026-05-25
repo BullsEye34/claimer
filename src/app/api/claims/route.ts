@@ -35,14 +35,13 @@ export async function POST(req: NextRequest) {
   const file = formData.get("file") as File | null;
   const isPolicyClaim = formData.get("isPolicyClaim") === "true";
   const userDescription = formData.get("description") as string | null;
+  const additionalFiles = formData.getAll("additionalFiles") as File[];
 
   if (!file) {
     return NextResponse.json({ error: "A document file is required." }, { status: 400 });
   }
 
-  if (isPolicyClaim && !userDescription?.trim()) {
-    return NextResponse.json({ error: "A description is required for policy-based claims." }, { status: 400 });
-  }
+  // Description is optional — the AI will ask for details if none is provided.
 
   // Create a placeholder claimant — the worker will overwrite this with
   // real contact details extracted from the document.
@@ -60,9 +59,9 @@ export async function POST(req: NextRequest) {
     },
   });
 
+  // Upload and register the primary document
   const buffer = Buffer.from(await file.arrayBuffer());
   const fileUrl = await uploadFile(buffer, file.name, file.type);
-
   await prisma.claimDocument.create({
     data: { claimId: claim.id, fileName: file.name, fileUrl, fileType: file.type },
   });
@@ -72,6 +71,28 @@ export async function POST(req: NextRequest) {
     await prisma.claimMessage.create({
       data: { claimId: claim.id, role: MessageRole.USER, content: userDescription.trim() },
     });
+  }
+
+  // Upload and store additional supporting documents
+  for (const additional of additionalFiles) {
+    if (!additional.size) continue; // skip empty entries
+    const buf = Buffer.from(await additional.arrayBuffer());
+    const url = await uploadFile(buf, additional.name, additional.type);
+    await prisma.claimDocument.create({
+      data: { claimId: claim.id, fileName: additional.name, fileUrl: url, fileType: additional.type },
+    });
+    // For policy claims, also attach as a USER message so the worker
+    // processes it as claimant-submitted evidence during analysis.
+    if (isPolicyClaim) {
+      await prisma.claimMessage.create({
+        data: {
+          claimId: claim.id,
+          role: MessageRole.USER,
+          content: `Supporting document: ${additional.name}`,
+          fileUrl: url,
+        },
+      });
+    }
   }
 
   await claimQueue.add("analyze", { claimId: claim.id });

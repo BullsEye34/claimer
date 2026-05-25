@@ -10,20 +10,47 @@ export default function NewClaimPage() {
   const [mode, setMode] = useState<Mode>("document");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [primaryFile, setPrimaryFile] = useState<File | null>(null);
+  const [additionalFiles, setAdditionalFiles] = useState<File[]>([]);
+  const primaryRef = useRef<HTMLInputElement>(null);
+  const additionalRef = useRef<HTMLInputElement>(null);
+
+  function handleModeChange(m: Mode) {
+    setMode(m);
+    setPrimaryFile(null);
+    setAdditionalFiles([]);
+    setError(null);
+  }
+
+  function handleAdditionalFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const incoming = Array.from(e.target.files ?? []);
+    setAdditionalFiles((prev) => {
+      const existing = new Set(prev.map((f) => f.name));
+      return [...prev, ...incoming.filter((f) => !existing.has(f.name))];
+    });
+    // Reset so the same file can be re-added after removal
+    if (additionalRef.current) additionalRef.current.value = "";
+  }
+
+  function removeAdditional(index: number) {
+    setAdditionalFiles((prev) => prev.filter((_, i) => i !== index));
+  }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const file = inputRef.current?.files?.[0];
-    if (!file) { setError("Please select a document to upload."); return; }
+    if (!primaryFile) { setError("Please select a document to upload."); return; }
 
     setLoading(true);
     setError(null);
 
-    const form = new FormData(e.currentTarget);
-    form.set("file", file);
+    const form = new FormData();
+    form.set("file", primaryFile);
     form.set("isPolicyClaim", mode === "policy" ? "true" : "false");
+
+    const description = (e.currentTarget.elements.namedItem("description") as HTMLTextAreaElement | null)?.value?.trim();
+    if (description) form.set("description", description);
+
+    additionalFiles.forEach((f) => form.append("additionalFiles", f));
 
     try {
       const res = await fetch("/api/claims", { method: "POST", body: form });
@@ -38,12 +65,14 @@ export default function NewClaimPage() {
     }
   }
 
+  const totalFiles = (primaryFile ? 1 : 0) + additionalFiles.length;
+
   return (
     <div className="max-w-xl mx-auto space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">New Claim</h1>
         <p className="text-sm text-gray-500 mt-1">
-          Choose how you'd like to submit your claim.
+          Choose how you&apos;d like to submit your claim.
         </p>
       </div>
 
@@ -51,11 +80,9 @@ export default function NewClaimPage() {
       <div className="grid grid-cols-2 gap-3">
         <button
           type="button"
-          onClick={() => { setMode("document"); setFileName(null); setError(null); }}
+          onClick={() => handleModeChange("document")}
           className={`flex flex-col items-start gap-1 p-4 rounded-xl border-2 text-left transition-colors ${
-            mode === "document"
-              ? "border-gray-900 bg-gray-50"
-              : "border-gray-200 hover:border-gray-300"
+            mode === "document" ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-300"
           }`}
         >
           <span className="text-lg">📋</span>
@@ -65,11 +92,9 @@ export default function NewClaimPage() {
 
         <button
           type="button"
-          onClick={() => { setMode("policy"); setFileName(null); setError(null); }}
+          onClick={() => handleModeChange("policy")}
           className={`flex flex-col items-start gap-1 p-4 rounded-xl border-2 text-left transition-colors ${
-            mode === "policy"
-              ? "border-gray-900 bg-gray-50"
-              : "border-gray-200 hover:border-gray-300"
+            mode === "policy" ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-300"
           }`}
         >
           <span className="text-lg">📄</span>
@@ -80,19 +105,20 @@ export default function NewClaimPage() {
 
       <form onSubmit={handleSubmit} className="bg-white rounded-xl border border-gray-200 p-6 space-y-5">
 
-        {/* File upload drop zone */}
+        {/* Primary file drop zone */}
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-2">
             {mode === "document" ? "Claim Document" : "Insurance Policy"}
+            <span className="text-red-500 ml-0.5">*</span>
           </label>
           <div
-            onClick={() => inputRef.current?.click()}
+            onClick={() => primaryRef.current?.click()}
             className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-gray-300 rounded-xl px-6 py-8 cursor-pointer hover:border-gray-400 hover:bg-gray-50 transition-colors"
           >
             <div className="text-3xl">{mode === "document" ? "📋" : "📄"}</div>
-            {fileName ? (
+            {primaryFile ? (
               <div className="text-center">
-                <p className="text-sm font-medium text-gray-900">{fileName}</p>
+                <p className="text-sm font-medium text-gray-900">{primaryFile.name}</p>
                 <p className="text-xs text-gray-400 mt-0.5">Click to change</p>
               </div>
             ) : (
@@ -102,11 +128,11 @@ export default function NewClaimPage() {
               </div>
             )}
             <input
-              ref={inputRef}
+              ref={primaryRef}
               type="file"
               accept="image/*,.pdf"
               className="hidden"
-              onChange={(e) => setFileName(e.target.files?.[0]?.name ?? null)}
+              onChange={(e) => setPrimaryFile(e.target.files?.[0] ?? null)}
             />
           </div>
         </div>
@@ -116,14 +142,72 @@ export default function NewClaimPage() {
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Describe your claim
+              <span className="text-gray-400 font-normal ml-1">(optional)</span>
             </label>
             <textarea
               name="description"
-              required
               rows={4}
               placeholder="Describe what happened, when it occurred, and any relevant details about the incident or loss…"
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-900 resize-none"
             />
+          </div>
+        )}
+
+        {/* Additional supporting documents */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-sm font-medium text-gray-700">
+              Supporting Documents
+              <span className="text-gray-400 font-normal ml-1">(optional)</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => additionalRef.current?.click()}
+              className="text-xs px-3 py-1 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors text-gray-600"
+            >
+              + Add files
+            </button>
+            <input
+              ref={additionalRef}
+              type="file"
+              accept="image/*,.pdf"
+              multiple
+              className="hidden"
+              onChange={handleAdditionalFiles}
+            />
+          </div>
+
+          {additionalFiles.length > 0 ? (
+            <ul className="space-y-1.5">
+              {additionalFiles.map((f, i) => (
+                <li key={i} className="flex items-center gap-2 text-sm bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                  <span className="text-base shrink-0">{f.type === "application/pdf" ? "📄" : "🖼️"}</span>
+                  <span className="flex-1 text-gray-700 truncate">{f.name}</span>
+                  <span className="text-xs text-gray-400 shrink-0">{(f.size / 1024).toFixed(0)} KB</span>
+                  <button
+                    type="button"
+                    onClick={() => removeAdditional(i)}
+                    className="text-gray-400 hover:text-red-500 transition-colors text-xs shrink-0 ml-1"
+                  >
+                    ✕
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-gray-400 border border-dashed border-gray-200 rounded-lg px-3 py-3 text-center">
+              {mode === "policy"
+                ? "Attach photos, receipts, reports, or other evidence to speed up processing"
+                : "Attach additional documents like photos, repair estimates, or receipts"}
+            </p>
+          )}
+        </div>
+
+        {/* Summary badge */}
+        {totalFiles > 0 && (
+          <div className="flex items-center gap-2 text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+            <span>📎</span>
+            <span>{totalFiles} file{totalFiles !== 1 ? "s" : ""} ready to submit</span>
           </div>
         )}
 
@@ -147,9 +231,9 @@ export default function NewClaimPage() {
             <>
               <p className="font-medium">How the AI-assisted review works</p>
               <ul className="space-y-0.5 list-disc list-inside text-purple-600">
-                <li>AI reads your policy to understand what's covered</li>
+                <li>AI reads your policy to understand what&apos;s covered</li>
                 <li>It reviews your description against the policy terms</li>
-                <li>May ask for one supporting document (photo, receipt, report)</li>
+                <li>Supporting documents you attach are analysed immediately</li>
                 <li>Once satisfied, produces a full fraud assessment and decision</li>
               </ul>
             </>
@@ -162,7 +246,7 @@ export default function NewClaimPage() {
 
         <button
           type="submit"
-          disabled={loading || !fileName}
+          disabled={loading || !primaryFile}
           className="w-full bg-gray-900 text-white text-sm py-2.5 rounded-lg font-medium hover:bg-gray-700 transition-colors disabled:opacity-40"
         >
           {loading ? "Submitting…" : "Submit Claim"}

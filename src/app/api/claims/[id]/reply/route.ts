@@ -17,8 +17,16 @@ export async function POST(
 
   const claim = await prisma.claim.findUnique({ where: { id } });
   if (!claim) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  if (claim.status !== ClaimStatus.AWAITING_INFO) {
-    return NextResponse.json({ error: "Claim is not awaiting information." }, { status: 400 });
+
+  // Allow replies when:
+  //   - AI asked a question and is waiting for info (AWAITING_INFO)
+  //   - Claim was flagged or rejected but is a policy claim → claimant can provide additional info
+  const canReply =
+    claim.status === ClaimStatus.AWAITING_INFO ||
+    ((claim.status === ClaimStatus.FLAGGED || claim.status === ClaimStatus.REJECTED) && claim.isPolicyClaim);
+
+  if (!canReply) {
+    return NextResponse.json({ error: "Replies are not accepted for this claim in its current state." }, { status: 400 });
   }
 
   const formData = await req.formData();

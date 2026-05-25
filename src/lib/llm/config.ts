@@ -18,6 +18,12 @@ export const PROVIDER_DEFAULTS: Record<
     label: "Claude (Anthropic)",
     hint: "Requires ANTHROPIC_API_KEY or key set in settings",
   },
+  GEMINI: {
+    baseUrl: null,
+    model: "gemini-2.0-flash",
+    label: "Gemini (Google)",
+    hint: "Requires a Google AI API key — get one at aistudio.google.com",
+  },
   OLLAMA: {
     baseUrl: "http://localhost:11434/v1",
     model: "llama3.2-vision",
